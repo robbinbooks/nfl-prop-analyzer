@@ -196,6 +196,11 @@ function streakText(streak, line, market) {
   return lines.join("\n");
 }
 
+function roleTitle(player) {
+  if (!player.role) return esc(player.name);
+  return `<span class="role">${esc(player.role)}</span><span class="role-sep">|</span>${esc(player.name)}`;
+}
+
 function spot(player) {
   return player.home ? `vs ${player.opponent}` : `@ ${player.opponent}`;
 }
@@ -240,7 +245,7 @@ function rows() {
     .filter((player) => !state.matchup || gameId(player) === state.matchup)
     .filter((player) => {
       if (!query) return true;
-      const hay = `${player.name} ${player.team} ${player.club || ""}`.toLowerCase();
+      const hay = `${player.role || ""} ${player.name} ${player.team} ${player.club || ""}`.toLowerCase();
       return hay.includes(query);
     })
     .map((player) => {
@@ -312,7 +317,7 @@ function renderBoard() {
         <span class="who">
           ${avatar(player)}
           <span>
-            <span class="name">${esc(player.name)}${player.injury ? `<span class="out-tag">OUT</span>` : ""}</span>
+            <span class="name">${roleTitle(player)}${player.injury ? `<span class="out-tag">OUT</span>` : ""}</span>
             <span class="meta">${esc(formatLine(line, market.unit))}${esc(priceTag(book, line))} · ${esc(spot(player))}</span>
           </span>
         </span>
@@ -384,7 +389,7 @@ function renderDetail(item) {
     <div class="detail-hero">
       ${avatar(player)}
       <div>
-        <h2>${esc(player.name)}${player.injury ? `<span class="out-tag">OUT</span>` : ""}</h2>
+        <h2>${roleTitle(player)}${player.injury ? `<span class="out-tag">OUT</span>` : ""}</h2>
         <p>${esc(player.pos)} · ${esc(player.team)} ${esc(spot(player))}</p>
         ${player.injury ? `<p class="out-note">Ruled out${player.injury.detail ? ` · ${esc(player.injury.detail)}` : ""} for week ${state.board.week}.</p>` : ""}
       </div>

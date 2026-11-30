@@ -328,6 +328,17 @@ h1 {
   text-overflow: ellipsis;
 }
 
+.role {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.role-sep {
+  margin: 0 6px;
+  color: var(--faint);
+  font-weight: 500;
+}
+
 .meta {
   margin-top: 2px;
   color: var(--muted);

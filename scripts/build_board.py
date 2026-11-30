@@ -283,6 +283,117 @@ def canon_team(code: str) -> str:
     return "LA" if code == "LAR" else code
 
 
+def assign_roles(chart: list[dict], unavailable: set[str], extras: list[tuple[str, str, str, float]]) -> dict[str, str]:
+    """Number available WR, RB, and TE players for this week.
+
+    chart rows are team, pos, rank, and gsis. Players in unavailable are skipped,
+    so the next player on the chart becomes WR1, RB1, or TE1. extras are players
+    the chart does not list: gsis, team, pos, usage. Higher usage is numbered next.
+    """
+    grouped: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
+    for row in chart:
+        pos = row.get("pos") or ""
+        gsis = row.get("gsis") or ""
+        if pos not in {"WR", "RB", "TE"} or not gsis or gsis in unavailable:
+            continue
+        try:
+            rank = int(row.get("rank") or 99)
+        except (TypeError, ValueError):
+            rank = 99
+        grouped[(canon_team(row.get("team") or ""), pos)].append((rank, gsis))
+
+    roles: dict[str, str] = {}
+    cursor: dict[tuple[str, str], int] = {}
+    seen: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for key, items in grouped.items():
+        number = 1
+        for _rank, gsis in sorted(items):
+            if gsis in seen[key]:
+                continue
+            seen[key].add(gsis)
+            roles[gsis] = f"{key[1]}{number}"
+            number += 1
+        cursor[key] = number
+
+    pending: dict[tuple[str, str], list[tuple[float, str]]] = defaultdict(list)
+    for gsis, team, pos, usage in extras:
+        if pos not in {"WR", "RB", "TE"} or not gsis or gsis in unavailable or gsis in roles:
+            continue
+        key = (canon_team(team), pos)
+        if gsis in seen[key]:
+            continue
+        pending[key].append((-(usage or 0), gsis))
+    for key, items in pending.items():
+        number = cursor.get(key, 1)
+        for _usage, gsis in sorted(items):
+            if gsis in seen[key]:
+                continue
+            seen[key].add(gsis)
+            roles[gsis] = f"{key[1]}{number}"
+            number += 1
+    return roles
+
+
+def latest_skill_chart(path: Path) -> list[dict]:
+    """Wide receivers, running backs, and tight ends from the newest chart snapshot."""
+    latest = ""
+    kept: list[dict] = []
+    with path.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            stamp = row.get("dt") or ""
+            if stamp > latest:
+                latest = stamp
+                kept = []
+            if stamp != latest or row.get("pos_abb") not in {"WR", "RB", "TE"}:
+                continue
+            kept.append({
+                "team": row.get("team") or "",
+                "pos": row.get("pos_abb") or "",
+                "rank": row.get("pos_rank") or "",
+                "gsis": row.get("gsis_id") or "",
+            })
+    print(f"depth chart {latest} skill rows {len(kept)}")
+    return kept
+
+
+def ensure_depth_chart() -> Path | None:
+    dest = RAW / "depth_charts_2026.csv"
+    fresh = dest.exists() and dest.stat().st_size > 0 and (datetime.now().timestamp() - dest.stat().st_mtime) < 18 * 3600
+    if fresh:
+        return dest
+    try:
+        curl_bytes(
+            "https://github.com/nflverse/nflverse-data/releases/download/depth_charts/depth_charts_2026.csv",
+            dest,
+        )
+    except RuntimeError as error:
+        print(f"depth chart download skipped: {error}")
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    return None
+
+
+def week_unavailable(week: int, outs: dict[str, dict]) -> set[str]:
+    """Players who will not start. Out and doubtful come off the weekly chart."""
+    unavailable = set(outs)
+    injury_file = RAW / "injuries_2026.csv"
+    if not injury_file.exists():
+        return unavailable
+    with injury_file.open(newline="") as handle:
+        week_rows = [
+            row for row in csv.DictReader(handle)
+            if row.get("season_type") in ("", "REG") and row.get("week") == str(week)
+        ]
+    posted = [row for row in week_rows if (row.get("report_status") or "").strip()]
+    if not posted:
+        return unavailable
+    for row in posted:
+        status = row["report_status"].strip().lower()
+        if status in {"out", "doubtful"} and row.get("gsis_id"):
+            unavailable.add(row["gsis_id"])
+    return unavailable
+
+
 def offensive_snaps(roster_rows: list[dict]) -> dict[tuple[str, int], dict]:
     """Games with an offensive snap, keyed by gsis id and week.
 
@@ -541,6 +652,24 @@ def main() -> None:
         load_blitz(current_week),
         injuries_known=(RAW / "injuries_2026.csv").exists(),
     )
+    usage: dict[str, float] = defaultdict(float)
+    for player_id, rows in by_player.items():
+        for row in rows:
+            position = row.get("position") or ""
+            if position in {"WR", "TE"}:
+                usage[player_id] += num(row, "targets")
+            elif position == "RB":
+                usage[player_id] += num(row, "carries")
+    chart_path = ensure_depth_chart()
+    chart = latest_skill_chart(chart_path) if chart_path else []
+    extras = []
+    for player_id, active in roster_now.items():
+        position = active.get("position") or ""
+        if position in {"WR", "RB", "TE"}:
+            extras.append((player_id, active.get("team") or "", position, usage.get(player_id, 0)))
+    roles = assign_roles(chart, week_unavailable(current_week, outs), extras)
+    print(f"starting roles {len(roles)}")
+
     player_ids = set(by_player)
     player_ids.update(player_id for player_id, _week in snaps if player_id in roster_now)
     player_ids.update(player_id for player_id in first_by_player if player_id in roster_now)
@@ -683,6 +812,7 @@ def main() -> None:
             "home": game["home"],
             "headshot": headshot,
             "injury": outs.get(player_id),
+            "role": roles.get(player_id),
             "markets": markets_out,
         })
 
