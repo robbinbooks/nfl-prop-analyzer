@@ -67,6 +67,39 @@ function tone(score) {
   return "bad";
 }
 
+function matchLabel(matchup) {
+  if (!matchup || matchup.score == null) return "Unavailable";
+  if (matchup.label) return matchup.label;
+  const score = matchup.score;
+  if (score >= 90) return "Elite";
+  if (score >= 75) return "Strong";
+  if (score >= 60) return "Favorable";
+  if (score >= 45) return "Neutral";
+  if (score >= 30) return "Difficult";
+  if (score >= 15) return "Poor";
+  return "Very Poor";
+}
+
+function matchTone(score) {
+  if (score == null) return "mid";
+  if (score >= 75) return "good";
+  if (score >= 45) return "mid";
+  return "bad";
+}
+
+function whyBlock(matchup) {
+  const reasons = (matchup && matchup.reasons) || [];
+  const missing = (matchup && matchup.unavailable) || [];
+  const items = reasons.map((reason) => `<li class="${reason.tone === "down" ? "down" : "up"}">${esc(reason.text)}</li>`).join("");
+  const skipped = missing.length ? `<p class="skipped">Not scored this week: ${esc(missing.join(", "))}</p>` : "";
+  return `
+    <details class="why">
+      <summary>Why?</summary>
+      ${items ? `<ul>${items}</ul>` : `<p class="skipped">No single factor stands out.</p>`}
+      ${skipped}
+    </details>`;
+}
+
 function grade(logs, line) {
   const recent = logs.slice(-10);
   const dots = recent.map((game) => {
@@ -225,14 +258,15 @@ function rows() {
     .filter((item) => item.streak.count >= state.streakMin)
     .sort((a, b) => {
       const dir = state.direction === "asc" ? 1 : -1;
+      const matchOf = (item) => item.book.matchup.score == null ? -1 : item.book.matchup.score;
       const primary = state.sort === "match"
-        ? a.book.matchup.score - b.book.matchup.score
+        ? matchOf(a) - matchOf(b)
         : state.sort === "streak"
           ? a.streak.count - b.streak.count
           : a.grade.pct - b.grade.pct;
       const secondary = state.sort === "streak"
         ? a.grade.pct - b.grade.pct
-        : a.book.matchup.score - b.book.matchup.score;
+        : matchOf(a) - matchOf(b);
       return dir * primary || dir * secondary || a.player.name.localeCompare(b.player.name);
     });
 }
@@ -270,7 +304,7 @@ function renderBoard() {
 
   listEl.innerHTML = items.map(({ player, line, grade: result, streak, market, book }) => {
     const hitTone = tone(result.pct);
-    const matchTone = tone(book.matchup.score);
+    const matchLook = matchTone(book.matchup.score);
     const dots = result.dots.map((dot) => `<i class="dot ${dot}"></i>`).join("");
     const streakTitle = esc(streakText(streak, line, market)).replaceAll("\n", "&#10;");
     return `
@@ -286,8 +320,8 @@ function renderBoard() {
         <span class="pct ${hitTone}">${result.pct}%</span>
         <span class="streak ${streakClass(streak.count)}" title="${streakTitle}">${streakMark(streak.count)}</span>
         <span class="match">
-          <span class="bar" aria-hidden="true"><span class="fill ${matchTone}" style="width:${book.matchup.score}%"></span></span>
-          <span class="score ${matchTone}">${book.matchup.score}</span>
+          <span class="bar" aria-hidden="true"><span class="fill ${matchLook}" style="width:${book.matchup.score == null ? 0 : book.matchup.score}%"></span></span>
+          <span class="score ${matchLook}" title="${esc(matchLabel(book.matchup))}">${book.matchup.score == null ? "—" : book.matchup.score}</span>
         </span>
       </button>`;
   }).join("");
@@ -336,7 +370,8 @@ function renderDetail(item) {
     const where = game.home ? "vs" : "@";
     return `<li>Week ${game.week}: ${formatPlayed(game.value, market.id)} ${where} ${esc(game.opp)} ✓</li>`;
   }).join("");
-  const matchTone = tone(book.matchup.score);
+  const matchLook = matchTone(book.matchup.score);
+  const matchText = book.matchup.score == null ? "—" : `${book.matchup.score} — ${matchLabel(book.matchup)}`;
   const snapNote = snapSentence(market.id) ? ` ${snapSentence(market.id)}` : "";
   const logRows = logMarkup(book.logs, result.dots, market.id);
 
@@ -371,11 +406,12 @@ function renderDetail(item) {
       </div>
       <div class="stat">
         <span>Matchup</span>
-        <strong class="${matchTone}">${book.matchup.score}</strong>
-        <em>${book.matchup.rank ? `${book.matchup.rank} of ${book.matchup.teams} defenses` : "No defensive split"}</em>
+        <strong class="${matchLook}">${matchText}</strong>
+        <em>${esc(book.matchup.summary || matchLabel(book.matchup))}</em>
       </div>
     </div>
-    <p class="blurb" id="line-blurb">${esc(book.matchup.blurb)} Season hit rate at this line is ${season.pct}% across ${book.games} games.</p>
+    ${whyBlock(book.matchup)}
+    <p class="blurb" id="line-blurb">Season hit rate at this line is ${season.pct}% across ${book.games} games.</p>
     <section class="streak-card">
       <div class="streak-head">
         <span>${sideWord} streak</span>
@@ -429,7 +465,7 @@ function paintLine(player) {
   hit.textContent = `${result.pct}%`;
   hit.className = tone(result.pct);
   document.querySelector("#hit-note").textContent = hitSentence(result, line, market);
-  document.querySelector("#line-blurb").textContent = `${book.matchup.blurb} Season hit rate at this line is ${season.pct}% across ${book.games} games.`;
+  document.querySelector("#line-blurb").textContent = `Season hit rate at this line is ${season.pct}% across ${book.games} games.`;
   const mark = document.querySelector("#streak-mark");
   mark.textContent = streakMark(streak.count);
   mark.className = `streak ${streakClass(streak.count)}`;

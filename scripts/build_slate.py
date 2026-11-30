@@ -181,7 +181,8 @@ def forecast_for(city: str, start: datetime) -> dict | None:
     forecast = curl_json(
         "https://api.open-meteo.com/v1/forecast?"
         f"latitude={place['latitude']}&longitude={place['longitude']}"
-        "&hourly=temperature_2m,precipitation,wind_speed_10m,weather_code"
+        "&hourly=temperature_2m,precipitation,precipitation_probability,rain,"
+        "wind_speed_10m,wind_gusts_10m,weather_code"
         "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch"
         "&timezone=America%2FNew_York&forecast_days=7"
     )
@@ -193,22 +194,46 @@ def forecast_for(city: str, start: datetime) -> dict | None:
     if target not in times:
         return None
     index = times.index(target)
-    temp = hourly["temperature_2m"][index]
-    wind = hourly["wind_speed_10m"][index]
-    rain = hourly["precipitation"][index]
-    code = int(hourly["weather_code"][index] or 0)
+
+    def at(name: str):
+        values = hourly.get(name) or []
+        if index >= len(values) or values[index] is None:
+            return None
+        return values[index]
+
+    temp = at("temperature_2m")
+    wind = at("wind_speed_10m")
+    gust = at("wind_gusts_10m")
+    precip = at("precipitation")
+    chance = at("precipitation_probability")
+    code = int(at("weather_code") or 0)
     label = weather_phrase(code)
-    bits = [f"{round(temp)}°"]
-    if wind and wind >= 10:
-        bits.append(f"{round(wind)} mph")
-    if rain and rain >= 0.01:
-        bits.append(label if label in ("Rain", "Snow", "Storms") else "Precip")
-    elif label != "Clear":
+    if temp is None:
+        return None
+    wind_mph = round(wind or 0)
+    gust_mph = None if gust is None else round(gust)
+    precip_in = round(precip or 0, 2)
+    chance_pct = None if chance is None else round(chance)
+    wind_text = f"Wind {wind_mph} mph"
+    if gust_mph is not None and gust_mph > wind_mph:
+        wind_text += f", gusts {gust_mph} mph"
+    wet = label in ("Rain", "Snow", "Storms") or precip_in >= 0.01
+    if wet:
+        kind = label if label in ("Rain", "Snow", "Storms") else "Rain"
+        rain_text = f"{kind} {precip_in:.2f} in"
+    else:
+        rain_text = "No rain"
+    if chance_pct is not None:
+        rain_text += f" ({chance_pct}% chance)"
+    bits = [f"{round(temp)}°", wind_text, rain_text]
+    if label not in ("Clear", "Rain", "Snow", "Storms"):
         bits.append(label)
     return {
         "tempF": round(temp),
-        "windMph": round(wind or 0),
-        "precipIn": round(rain or 0, 2),
+        "windMph": wind_mph,
+        "gustMph": gust_mph,
+        "precipIn": precip_in,
+        "precipChance": chance_pct,
         "label": label,
         "summary": " · ".join(bits),
     }

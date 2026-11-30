@@ -197,15 +197,9 @@ function publicBlock(game) {
   const spread = game.spreadSplit || {};
   const total = game.totalSplit || {};
   const line = game.total?.line ?? "—";
-  const tickets = game.tickets && game.tickets.away != null
-    ? splitGroup(game, "Tickets", { away: game.tickets.away, home: game.tickets.home }, {
-      away: spread.awayTickets, home: spread.homeTickets,
-    }, line, { over: total.overTickets, under: total.underTickets })
-    : "";
   return `
     <div class="public">
       ${splitGroup(game, "Money %", game.money, spread, line, total)}
-      ${tickets}
     </div>`;
 }
 
@@ -213,6 +207,41 @@ function signals(game) {
   const chips = game.signals || [];
   if (!chips.length) return "";
   return `<div class="signals">${chips.map((chip) => `<span class="signal" title="${chip.detail || ""}">${chip.label}</span>`).join("")}</div>`;
+}
+
+function weatherShort(game) {
+  if (game.indoors) return "Indoors";
+  const cast = game.weather;
+  if (!cast) return "";
+  const chance = cast.precipChance;
+  const wet = cast.label === "Rain" || cast.label === "Snow" || cast.label === "Storms";
+  let note = cast.label || "";
+  if (chance != null && (chance >= 30 || wet)) {
+    const kind = cast.label === "Snow" ? "snow" : cast.label === "Storms" ? "storms" : "rain";
+    note = `${chance}% chance of ${kind}`;
+  }
+  return note ? `${cast.tempF}° · ${note}` : `${cast.tempF}°`;
+}
+
+function weatherDetail(game) {
+  if (game.indoors) return "<p class=\"fine\">Indoors. Rain and wind are not a factor.</p>";
+  const cast = game.weather;
+  if (!cast) return "<p class=\"fine\">No forecast for this kickoff.</p>";
+  const lines = [`${cast.tempF}° and ${String(cast.label || "forecast").toLowerCase()}.`];
+  if (cast.windMph != null) {
+    let wind = `Wind ${cast.windMph} mph`;
+    if (cast.gustMph != null && cast.gustMph > cast.windMph) wind += `, gusts ${cast.gustMph} mph`;
+    lines.push(`${wind}.`);
+  }
+  if (cast.precipIn != null || cast.precipChance != null) {
+    const kind = cast.label === "Snow" ? "snow" : cast.label === "Storms" ? "storms" : "rain";
+    const amount = cast.precipIn > 0
+      ? `${kind[0].toUpperCase()}${kind.slice(1)} ${Number(cast.precipIn).toFixed(2)} in.`
+      : `No ${kind} expected.`;
+    const chance = cast.precipChance != null ? ` ${cast.precipChance}% chance of ${kind}.` : "";
+    lines.push(`${amount}${chance}`);
+  }
+  return lines.map((line) => `<p class="fine">${line}</p>`).join("");
 }
 
 function spreadParts(market) {
@@ -229,11 +258,7 @@ function detail(game) {
   const injuries = (team) => team.injuries.length
     ? team.injuries.map((player) => `<li>${player.name}${player.detail ? ` · ${player.detail}` : ""}</li>`).join("")
     : "<li>No players listed out.</li>";
-  const weather = game.indoors
-    ? "Indoors"
-    : game.weather
-      ? game.weather.summary
-      : "No forecast for this kickoff.";
+  const weather = weatherDetail(game);
   const split = (team, record) => `
     <div>
       <p>${team.abbr}</p>
@@ -269,7 +294,7 @@ function detail(game) {
       </section>
       <section>
         <h3>Weather</h3>
-        <p class="fine">${weather}</p>
+        ${weather}
         <p class="fine">${game.stadium}${game.roof ? ` · ${game.roof}` : ""}</p>
       </section>
     </div>`;
@@ -280,7 +305,7 @@ function card(game) {
   const away = game.away;
   const home = game.home;
   const when = kickParts(game);
-  const weather = game.indoors ? "Indoors" : game.weather ? game.weather.summary : "";
+  const weather = weatherShort(game);
   const awaySpread = spreadParts(game.awayMarket.spread);
   const homeSpread = spreadParts(game.homeMarket.spread);
   const total = game.total.line ?? "—";
@@ -382,7 +407,7 @@ async function loadSlate() {
   moneyWeek.textContent = view.slate.week;
   moneyLede.textContent = `${view.slate.games.length} games. Lines are ${view.slate.book}. Offense and defense ranks use weeks 1–${view.slate.throughWeek}.`;
   moneyNote.textContent = view.slate.handleAvailable
-    ? "Money % is the share of dollars and Tickets is the share of bets, both a consensus across sportsbooks. They are not DraftKings’ own bet count. A lopsided split is not labeled smart money."
+    ? "Money % is the share of dollars across sportsbooks for the moneyline, spread, and total. It is not DraftKings’ own bet count. A lopsided split is not labeled smart money."
     : "Research view. The bar is the no-vig moneyline. Public splits appear after the daily Playbook pull.";
   render();
 }

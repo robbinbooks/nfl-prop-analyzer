@@ -2,8 +2,8 @@
 """Build the Week board from nflverse schedule, roster, and weekly player stats.
 
 Lines are a season-average baseline (nearest half-point), not sportsbook prices.
-Hit rate is how often the player cleared that line. Matchup is how generous the
-opponent has been to this stat, 100 = softest defense in the league.
+Hit rate is how often the player cleared that line. Matchup is a separate 0–100
+score for how favorable the opponent and game situation are for that prop.
 """
 
 from __future__ import annotations
@@ -524,60 +524,23 @@ def main() -> None:
             continue
         by_player[row["player_id"]].append(row)
 
-    # Defense allowed, keyed by market id then position group then team.
-    allowed_sum: dict[tuple[str, str], dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    for row in stats:
-        if row.get("season_type") not in ("", "REG") or int(row["week"]) >= current_week:
-            continue
-        defense = row["opponent_team"]
-        position = row["position"] or ""
-        for market in MARKETS:
-            if market.get("kind") == "first_td":
-                continue
-            group = position if market["group"] == "position" else "QB"
-            if market["group"] == "position" and position not in market["positions"]:
-                continue
-            if market["group"] == "QB" and position != "QB":
-                continue
-            allowed_sum[(market["id"], group)][defense] += market["value"](row)
-
-    matchup_tables = {}
-    for key, totals in allowed_sum.items():
-        per_game = {
-            team: total / games_played[team]
-            for team, total in totals.items()
-            if games_played[team]
-        }
-        scores, ranks, count = generosity(per_game)
-        league = sum(per_game.values()) / len(per_game) if per_game else 0
-        matchup_tables[key] = {
-            "scores": scores,
-            "ranks": ranks,
-            "teams": count,
-            "per_game": per_game,
-            "league": league,
-        }
-
     snaps = offensive_snaps(roster)
     print(f"offensive snap games {len(snaps)}")
     first_by_player, first_allowed = first_touchdowns(current_week, roster, stats, games)
-    for group, totals in first_allowed.items():
-        per_game = {
-            team: total / games_played[team]
-            for team, total in totals.items()
-            if games_played[team]
-        }
-        for team in games_played:
-            per_game.setdefault(team, 0)
-        scores, ranks, count = generosity(per_game)
-        league = sum(per_game.values()) / len(per_game) if per_game else 0
-        matchup_tables[("first_td", group)] = {
-            "scores": scores,
-            "ranks": ranks,
-            "teams": count,
-            "per_game": per_game,
-            "league": league,
-        }
+    from matchup_engine import OMITTED, build_context, load_blitz, load_environment, load_injuries, matchup_for
+
+    print("building matchup context")
+    matchup_context = build_context(
+        stats,
+        roster,
+        games_played,
+        current_week,
+        {"players": first_by_player, "allowed": first_allowed},
+        load_environment(),
+        load_injuries(current_week),
+        load_blitz(current_week),
+        injuries_known=(RAW / "injuries_2026.csv").exists(),
+    )
     player_ids = set(by_player)
     player_ids.update(player_id for player_id, _week in snaps if player_id in roster_now)
     player_ids.update(player_id for player_id in first_by_player if player_id in roster_now)
@@ -684,47 +647,15 @@ def main() -> None:
             # Home/away for past games is display-only; this week is what the card uses.
             values = [entry["value"] for entry in logs]
             average = sum(values) / len(values) if values else 0
-            if market.get("kind") == "first_td":
-                group = td_group(position) or position
-            elif market["group"] == "position":
-                group = position
-            else:
-                group = "QB"
-            table = matchup_tables.get((market["id"], group), {})
-            opponent = game["opp"]
-            per_game = table.get("per_game", {}).get(opponent)
-            rank = table.get("ranks", {}).get(opponent)
-            score = table.get("scores", {}).get(opponent, 50)
-            teams = table.get("teams", 32)
-            group_label = {"QB": "quarterbacks", "RB": "running backs", "WR": "wide receivers", "TE": "tight ends"}.get(group, "players")
-            if per_game is None or rank is None:
-                blurb = f"{NICKNAMES.get(opponent, opponent)} matchup is unavailable for this split."
-            elif market.get("kind") == "first_td":
-                times = int(round(per_game * (games_played.get(opponent) or 0)))
-                played = games_played.get(opponent) or 0
-                if rank <= 10:
-                    place = f"{ordinal(rank)}-most"
-                elif rank >= teams - 9:
-                    place = f"{ordinal(teams - rank + 1)}-fewest"
-                else:
-                    place = f"{ordinal(rank)} of {teams}"
-                noun = "time" if times == 1 else "times"
-                blurb = (
-                    f"{NICKNAMES.get(opponent, opponent)} allowed a {group_label[:-1] if group_label.endswith('s') else group_label} "
-                    f"to score the first touchdown {times} {noun} in {played} games, {place} in the NFL."
-                )
-            else:
-                if rank <= 10:
-                    place = f"{ordinal(rank)}-most"
-                elif rank >= teams - 9:
-                    place = f"{ordinal(teams - rank + 1)}-fewest"
-                else:
-                    place = f"{ordinal(rank)} of {teams}"
-                blurb = (
-                    f"{NICKNAMES.get(opponent, opponent)} allow {fmt_num(per_game)} "
-                    f"{market['stat_label']} per game to {group_label}, "
-                    f"{place} in the NFL."
-                )
+            result = matchup_for(
+                matchup_context,
+                market["id"],
+                position,
+                player_id,
+                team,
+                game["opp"],
+            )
+            result.pop("legacyScore", None)
             markets_out[market["id"]] = {
                 "line": 0.5 if market.get("kind") == "first_td" else nearest_half(average),
                 "seasonAvg": round(average, 2),
@@ -732,12 +663,12 @@ def main() -> None:
                 "games": len(logs),
                 "logs": logs,
                 "matchup": {
-                    "score": score,
-                    "rank": rank,
-                    "teams": teams,
-                    "allowedPerGame": None if per_game is None else round(per_game, 2),
-                    "leagueAvg": round(table.get("league", 0), 2),
-                    "blurb": blurb,
+                    "score": result["score"],
+                    "label": result["label"],
+                    "summary": result["summary"],
+                    "reasons": result["reasons"],
+                    "unavailable": result["unavailable"],
+                    "blurb": result["summary"],
                 },
             }
         if not markets_out:
@@ -763,7 +694,8 @@ def main() -> None:
         "slateStart": slate_days[0] if slate_days else "",
         "slateEnd": slate_days[-1] if slate_days else "",
         "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": "nflverse weekly player stats, rosters, and schedules",
+        "source": "nflverse weekly player stats, rosters, schedules, snap counts, and charting",
+        "matchupModel": {"version": 2, "weights": "scripts/matchup_engine.py", "omitted": OMITTED},
         "markets": [
             {"id": market["id"], "label": market["label"], "unit": market["unit"]}
             for market in MARKETS

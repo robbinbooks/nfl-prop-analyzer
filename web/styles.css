@@ -562,6 +562,31 @@ h1 {
   line-height: 1.5;
 }
 
+.why {
+  margin: 0 0 14px;
+  font-size: 13px;
+}
+
+.why summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.why ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.why li + li { margin-top: 4px; }
+.why .up { color: var(--good); }
+.why .down { color: #f0a8b4; }
+.why .skipped {
+  margin: 8px 0 0;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .log {
   width: 100%;
   border-collapse: collapse;
