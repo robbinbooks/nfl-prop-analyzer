@@ -1,9 +1,12 @@
-"""Attach one sportsbook's player props to the board.
+"""Attach one sportsbook's NBA player props to the board.
 
 DraftKings is the line for every card. FanDuel is used only when DraftKings
 has no props in the feed. Novig is requested too, and used only if both of
 those books are empty. The free SportsGameOdds plan includes DraftKings and
 FanDuel. One slate pull is cached for the Eastern calendar day.
+
+Without an API key, optional mock fixtures in data/raw/mock_lines.json can
+tag a few cards so the UI still shows book prices locally.
 """
 
 from __future__ import annotations
@@ -21,10 +24,11 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "data" / "raw" / "sgo_events.json"
+MOCK = ROOT / "data" / "raw" / "mock_lines.json"
+MOCK_FIXTURE = ROOT / "data" / "fixtures" / "mock_lines.json"
 KEY_FILE = ROOT / "data" / "sgo_api_key"
 EASTERN = ZoneInfo("America/New_York")
 
-# First book that actually returns props wins, and then every card uses it.
 BOOKS = (
     ("draftkings", "DraftKings"),
     ("fanduel", "FanDuel"),
@@ -32,42 +36,44 @@ BOOKS = (
 )
 
 OU_STATS = {
-    "receiving_yards": "rec_yds",
-    "receiving_receptions": "receptions",
-    "rushing_yards": "rush_yds",
-    "rushing_attempts": "rush_att",
-    "passing_yards": "pass_yds",
-    "passing_touchdowns": "pass_tds",
+    "points": "pts",
+    "rebounds": "reb",
+    "assists": "ast",
+    "threePointersMade": "fg3m",
+    "threes": "fg3m",
+    "steals": "stl",
+    "blocks": "blk",
+    "pointsReboundsAssists": "pra",
+    "pointsRebounds": "pr",
+    "pointsAssists": "pa",
+    "reboundsAssists": "ra",
 }
 
 TEAM_ALIAS = {
-    "ARZ": "ARI", "AZ": "ARI",
-    "JAC": "JAX", "JAG": "JAX",
+    "BRK": "BKN", "BRO": "BKN", "NJN": "BKN",
+    "CHO": "CHA", "CHH": "CHA",
+    "PHO": "PHX", "PHX": "PHX",
+    "SAN": "SAS", "SA": "SAS",
+    "GS": "GSW", "GOL": "GSW",
+    "NO": "NOP", "NOH": "NOP", "NOR": "NOP",
+    "NY": "NYK", "NYK": "NYK",
+    "UTA": "UTAH", "UTH": "UTAH",
     "WSH": "WAS", "WFT": "WAS",
-    "LA": "LAR",
-    "NOR": "NO",
-    "TAM": "TB", "TBB": "TB",
-    "GNB": "GB",
-    "KAN": "KC", "KCC": "KC",
-    "NWE": "NE",
-    "SFO": "SF",
-    "SD": "LAC", "LVR": "LV", "OAK": "LV",
-    "STL": "LAR",
 }
 
 NICKNAMES = {
-    "CARDINALS": "ARI", "FALCONS": "ATL", "RAVENS": "BAL", "BILLS": "BUF",
-    "PANTHERS": "CAR", "BEARS": "CHI", "BENGALS": "CIN", "BROWNS": "CLE",
-    "COWBOYS": "DAL", "BRONCOS": "DEN", "LIONS": "DET", "PACKERS": "GB",
-    "TEXANS": "HOU", "COLTS": "IND", "JAGUARS": "JAX", "CHIEFS": "KC",
-    "RAIDERS": "LV", "CHARGERS": "LAC", "RAMS": "LAR", "DOLPHINS": "MIA",
-    "VIKINGS": "MIN", "PATRIOTS": "NE", "SAINTS": "NO", "GIANTS": "NYG",
-    "JETS": "NYJ", "EAGLES": "PHI", "STEELERS": "PIT", "SEAHAWKS": "SEA",
-    "49ERS": "SF", "BUCCANEERS": "TB", "TITANS": "TEN", "COMMANDERS": "WAS",
+    "HAWKS": "ATL", "CELTICS": "BOS", "NETS": "BKN", "HORNETS": "CHA",
+    "BULLS": "CHI", "CAVALIERS": "CLE", "MAVERICKS": "DAL", "NUGGETS": "DEN",
+    "PISTONS": "DET", "WARRIORS": "GSW", "ROCKETS": "HOU", "PACERS": "IND",
+    "CLIPPERS": "LAC", "LAKERS": "LAL", "GRIZZLIES": "MEM", "HEAT": "MIA",
+    "BUCKS": "MIL", "TIMBERWOLVES": "MIN", "PELICANS": "NOP", "KNICKS": "NYK",
+    "THUNDER": "OKC", "MAGIC": "ORL", "76ERS": "PHI", "SIXERS": "PHI",
+    "SUNS": "PHX", "BLAZERS": "POR", "TRAIL BLAZERS": "POR", "KINGS": "SAC",
+    "SPURS": "SAS", "RAPTORS": "TOR", "JAZZ": "UTAH", "WIZARDS": "WAS",
 }
 
 SUFFIXES = {"JR", "SR", "II", "III", "IV", "V"}
-ABBRS = set(NICKNAMES.values())
+ABBRS = set(NICKNAMES.values()) | {"UTA"}
 
 
 def load_key() -> str:
@@ -109,7 +115,7 @@ def team_abbr(side: dict) -> str:
     names = side.get("names") or {}
     short = (names.get("short") or "").upper()
     if short in ABBRS:
-        return short
+        return "UTAH" if short == "UTA" else short
     if short in TEAM_ALIAS:
         return TEAM_ALIAS[short]
     medium = (names.get("medium") or "").upper()
@@ -137,7 +143,7 @@ def fetch_events(api_key: str, slate_start: str, slate_end: str) -> list[dict]:
     events = request_events(api_key, books, start, end)
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_text(json.dumps({"fetchedOn": today(), "events": events}))
-    print(f"fetched {len(events)} NFL events")
+    print(f"fetched {len(events)} NBA events")
     return events
 
 
@@ -146,7 +152,7 @@ def request_events(api_key: str, books: str, start: datetime, end: datetime) -> 
     cursor = ""
     while True:
         params = {
-            "leagueID": "NFL",
+            "leagueID": "NBA",
             "oddsAvailable": "true",
             "finalized": "false",
             "includeAltLines": "false",
@@ -187,15 +193,11 @@ def quote_for(odd: dict, book_id: str) -> dict | None:
     odds = posted.get("odds") or odd.get("bookOdds")
     if not odds:
         return None
-    if odd.get("betTypeID") == "yn":
-        line = 0.5
-    else:
-        raw = posted.get("overUnder") or odd.get("bookOverUnder")
-        if raw in (None, ""):
-            return None
-        line = float(raw)
+    raw = posted.get("overUnder") or odd.get("bookOverUnder")
+    if raw in (None, ""):
+        return None
     return {
-        "line": line,
+        "line": float(raw),
         "odds": str(odds),
         "updatedAt": posted.get("lastUpdatedAt") or "",
     }
@@ -211,10 +213,6 @@ def relevant(odd: dict) -> str | None:
     side = odd.get("sideID")
     if stat in OU_STATS and side == "over":
         return OU_STATS[stat]
-    if stat == "touchdowns" and odd.get("betTypeID") == "yn" and side == "yes":
-        return "anytime_td"
-    if stat == "firstTouchdown" and odd.get("betTypeID") == "yn" and side == "yes":
-        return "first_td"
     return None
 
 
@@ -259,14 +257,54 @@ def choose_book(events: list[dict]) -> tuple[str, str]:
     return "", ""
 
 
+def attach_mock(payload: dict) -> dict:
+    source = MOCK if MOCK.exists() else MOCK_FIXTURE if MOCK_FIXTURE.exists() else None
+    if source is None:
+        payload["lines"] = {"label": None, "matched": 0, "mode": "season-average"}
+        return payload
+    fixtures = json.loads(source.read_text())
+    by_id = {player["id"]: player for player in payload["players"]}
+    matched = 0
+    label = fixtures.get("label") or "Mock DraftKings"
+    for row in fixtures.get("lines") or []:
+        player = by_id.get(str(row.get("playerId") or ""))
+        market_id = row.get("market")
+        if not player or not market_id or market_id not in player["markets"]:
+            continue
+        market = player["markets"][market_id]
+        line = float(row["line"])
+        market["line"] = line
+        market["sportsbook"] = {
+            "book": "mock",
+            "label": label,
+            "line": line,
+            "odds": str(row.get("odds") or "-110"),
+            "updatedAt": today(),
+        }
+        matched += 1
+    payload["lines"] = {
+        "book": "mock",
+        "label": label,
+        "fetchedOn": today(),
+        "matched": matched,
+        "mode": "mock",
+    }
+    print(f"attached {matched} mock lines")
+    return payload
+
+
 def attach(payload: dict) -> dict:
     api_key = load_key()
     if not api_key:
         print("No SportsGameOdds key. Put it in data/sgo_api_key or SPORTSGAMEODDS_API_KEY.")
-        payload["lines"] = {"label": None, "matched": 0}
-        return payload
+        return attach_mock(payload)
 
-    events = fetch_events(api_key, payload["slateStart"], payload["slateEnd"])
+    try:
+        events = fetch_events(api_key, payload["slateStart"], payload["slateEnd"])
+    except Exception as error:
+        print(f"SportsGameOdds failed ({error}); falling back to mock/season average")
+        return attach_mock(payload)
+
     book_id, label = choose_book(events)
     by_team, by_name = index_players(payload["players"])
     matched = 0
@@ -302,61 +340,40 @@ def attach(payload: dict) -> dict:
         "label": label or None,
         "fetchedOn": today(),
         "matched": matched,
+        "mode": "live" if matched else "season-average",
     }
-    payload["source"] = (
-        f"nflverse weekly player stats, rosters, and schedules; "
-        f"{label or 'no sportsbook'} lines via SportsGameOdds"
-    )
+    if label:
+        payload["source"] = (
+            f"ESPN scoreboard, rosters, and gamelogs; {label} lines via SportsGameOdds"
+        )
     print(f"attached {matched} {label or 'sportsbook'} lines")
+    if matched == 0:
+        return attach_mock(payload)
     return payload
 
 
 def _self_test() -> None:
     players = [{
-        "id": "00-1",
-        "name": "Amon-Ra St. Brown",
-        "team": "DET",
-        "markets": {"rec_yds": {"line": 80.5, "seasonAvg": 80}},
-    }, {
-        "id": "00-2",
-        "name": "D.J. Moore",
-        "team": "CHI",
-        "markets": {"rec_yds": {"line": 60.5, "seasonAvg": 60}},
+        "id": "1",
+        "name": "Jayson Tatum",
+        "team": "BOS",
+        "markets": {"pts": {"line": 27.5, "seasonAvg": 27}},
     }]
     by_team, by_name = index_players(players)
-    assert match_player("AMON_RA_ST_BROWN_1_NFL", {"DET", "TB"}, by_team, by_name)["id"] == "00-1"
-    assert match_player("DJ_MOORE_1_NFL", {"CHI", "MIA"}, by_team, by_name)["id"] == "00-2"
+    assert match_player("JAYSON_TATUM_1_NBA", {"BOS", "NYK"}, by_team, by_name)["id"] == "1"
     odd = {
-        "statID": "receiving_yards",
-        "statEntityID": "AMON_RA_ST_BROWN_1_NFL",
-        "playerID": "AMON_RA_ST_BROWN_1_NFL",
+        "statID": "points",
+        "statEntityID": "JAYSON_TATUM_1_NBA",
+        "playerID": "JAYSON_TATUM_1_NBA",
         "periodID": "game",
         "betTypeID": "ou",
         "sideID": "over",
-        "bookOverUnder": "84.5",
-        "byBookmaker": {"draftkings": {"available": True, "odds": "-115", "overUnder": "84.5"}},
+        "bookOverUnder": "28.5",
+        "byBookmaker": {"draftkings": {"available": True, "odds": "-115", "overUnder": "28.5"}},
     }
-    assert relevant(odd) == "rec_yds"
-    attempts = dict(odd, statID="rushing_attempts", bookOverUnder="13.5")
-    attempts["byBookmaker"] = {"draftkings": {"available": True, "odds": "-115", "overUnder": "13.5"}}
-    assert relevant(attempts) == "rush_att"
-    assert quote_for(attempts, "draftkings")["line"] == 13.5
-    assert quote_for(odd, "draftkings")["line"] == 84.5
-    anytime = {
-        "statID": "touchdowns",
-        "statEntityID": "AMON_RA_ST_BROWN_1_NFL",
-        "periodID": "game",
-        "betTypeID": "yn",
-        "sideID": "yes",
-        "byBookmaker": {"draftkings": {"available": True, "odds": "-140"}},
-    }
-    assert relevant(anytime) == "anytime_td"
-    assert quote_for(anytime, "draftkings")["line"] == 0.5
-    first = dict(anytime, statID="firstTouchdown")
-    assert relevant(first) == "first_td"
-    assert quote_for(first, "draftkings")["line"] == 0.5
-    assert team_abbr({"names": {"short": "KC", "medium": "Chiefs"}}) == "KC"
-    assert team_abbr({"names": {"short": "WSH", "medium": "Commanders"}}) == "WAS"
+    assert relevant(odd) == "pts"
+    assert quote_for(odd, "draftkings")["line"] == 28.5
+    assert team_abbr({"names": {"short": "GS", "medium": "Warriors"}}) == "GSW"
     print("attach_lines self-test ok")
 
 

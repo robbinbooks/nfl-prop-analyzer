@@ -252,20 +252,19 @@ function spreadParts(market) {
 function detail(game) {
   const away = game.away;
   const home = game.home;
-  const recent = (team) => team.recent.map((gameRow) =>
-    `<li><span>Wk ${gameRow.week}</span> ${gameRow.home ? "vs" : "@"} ${gameRow.opp} <strong class="result-${String(gameRow.result).toLowerCase()}">${gameRow.result}</strong> ${gameRow.pf}–${gameRow.pa}</li>`
-  ).join("") || "<li>No completed games.</li>";
+  const recent = (team) => (team.recent || []).map((gameRow) =>
+    `<li><span>${gameRow.week || gameRow.date || ""}</span> ${gameRow.home ? "vs" : "@"} ${gameRow.opp} <strong class="result-${String(gameRow.result).toLowerCase()}">${gameRow.result}</strong> ${gameRow.pf}–${gameRow.pa}</li>`
+  ).join("") || "<li>No completed games in this card yet.</li>";
   const injuries = (team) => team.injuries.length
     ? team.injuries.map((player) => `<li>${player.name}${player.detail ? ` · ${player.detail}` : ""}</li>`).join("")
     : "<li>No players listed out.</li>";
-  const weather = weatherDetail(game);
   const split = (team, record) => `
     <div>
       <p>${team.abbr}</p>
       <ul>
         <li>${record}</li>
-        <li>${team.ats} ATS</li>
-        <li>${team.overs}–${team.unders} totals</li>
+        <li>${team.ppg} PPG</li>
+        <li>${team.papg} PAPG</li>
       </ul>
     </div>`;
 
@@ -293,9 +292,9 @@ function detail(game) {
         </div>
       </section>
       <section>
-        <h3>Weather</h3>
-        ${weather}
-        <p class="fine">${game.stadium}${game.roof ? ` · ${game.roof}` : ""}</p>
+        <h3>Venue</h3>
+        <p class="fine">NBA arenas are indoors. Weather is not a factor.</p>
+        <p class="fine">${game.stadium}${game.city ? ` · ${game.city}` : ""}</p>
       </section>
     </div>`;
 }
@@ -317,7 +316,7 @@ function card(game) {
     <article class="slate ${open ? "is-open" : ""}" data-id="${game.id}" style="--away-color:${away.color};--home-color:${home.color}">
       <button type="button" class="slate-hit" aria-expanded="${open}">
         <div class="hero">
-          <p class="hero-league">NFL</p>
+          <p class="hero-league">NBA</p>
           <div class="hero-match">
             <div class="club">
               <img src="${away.logo}" alt="">
@@ -405,10 +404,10 @@ async function loadSlate() {
   const response = await fetch("data/slate.json", { cache: "no-store" });
   view.slate = await response.json();
   moneyWeek.textContent = view.slate.week;
-  moneyLede.textContent = `${view.slate.games.length} games. Lines are ${view.slate.book}. Offense and defense ranks use weeks 1–${view.slate.throughWeek}.`;
+  moneyLede.textContent = `${view.slate.games.length} games. Lines are ${view.slate.book}. Offense and defense ranks use season PPG / PAPG through the current slate.`;
   moneyNote.textContent = view.slate.handleAvailable
     ? "Money % is the share of dollars across sportsbooks for the moneyline, spread, and total. It is not DraftKings’ own bet count. A lopsided split is not labeled smart money."
-    : "Research view. The bar is the no-vig moneyline. Public splits appear after the daily Playbook pull.";
+    : "Research view. Public splits appear after the daily Playbook pull when PLAYBOOK_API_KEY is set.";
   render();
 }
 

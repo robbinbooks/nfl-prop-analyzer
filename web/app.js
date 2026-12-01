@@ -1,6 +1,6 @@
 const state = {
   board: null,
-  marketId: "rec_yds",
+  marketId: "pts",
   sort: "hit",
   direction: "desc",
   streakSide: "over",
@@ -139,43 +139,28 @@ function streakClass(count) {
   return "neutral";
 }
 
-function snapSentence(marketId) {
-  if (marketId === "rec_yds" || marketId === "receptions") {
-    return "An offensive snap with no target and no yard counts as 0.";
-  }
-  if (marketId === "rush_yds" || marketId === "rush_att") {
-    return "An offensive snap with no carry counts as 0 for running backs, quarterbacks, and receivers.";
-  }
-  if (marketId === "first_td") {
-    return "Yes means this player scored the first touchdown of that game. An offensive snap with no score counts as No.";
-  }
-  return "";
+function snapSentence(_marketId) {
+  return "DNP games are omitted. Only games with recorded minutes count.";
 }
 
-function formatPlayed(value, marketId) {
-  if (marketId === "first_td") return Number(value) >= 1 ? "Yes" : "No";
+function formatPlayed(value, _marketId) {
   return formatStat(value);
 }
 
 function hitSentence(result, line, market) {
-  if (market.id === "first_td") {
-    return `${result.hits} of last ${result.dots.length} scored the first touchdown`;
-  }
   return `${result.hits} of last ${result.dots.length} cleared ${formatLine(line, market.unit)}`;
 }
 
 function emptyStreak(market) {
-  if (market.id === "first_td") {
-    return state.streakSide === "over"
-      ? "No streak of scoring the first touchdown."
-      : "No streak without scoring the first touchdown.";
-  }
   return `No ${sideLabel(market).toLowerCase()} streak at this line.`;
 }
 
-function sideLabel(market) {
-  if (market.id === "first_td") return state.streakSide === "over" ? "Yes" : "No";
+function sideLabel(_market) {
   return state.streakSide === "over" ? "Over" : "Under";
+}
+
+function gameLabel(game) {
+  return game.week || game.date || "—";
 }
 
 function streakMark(count) {
@@ -184,7 +169,7 @@ function streakMark(count) {
 
 function streakText(streak, line, market) {
   const word = sideLabel(market);
-  const games = streak.games.map((game) => `Week ${game.week}: ${formatPlayed(game.value, market.id)} ✓`);
+  const games = streak.games.map((game) => `${gameLabel(game)}: ${formatPlayed(game.value, market.id)} ✓`);
   const lines = [
     `${word} streak ${streak.count}x`,
     `Current line: ${formatLine(line, market.unit)}`,
@@ -373,7 +358,7 @@ function renderDetail(item) {
   const sideWord = sideLabel(market);
   const streakGames = streak.games.map((game) => {
     const where = game.home ? "vs" : "@";
-    return `<li>Week ${game.week}: ${formatPlayed(game.value, market.id)} ${where} ${esc(game.opp)} ✓</li>`;
+    return `<li>${esc(gameLabel(game))}: ${formatPlayed(game.value, market.id)} ${where} ${esc(game.opp)} ✓</li>`;
   }).join("");
   const matchLook = matchTone(book.matchup.score);
   const matchText = book.matchup.score == null ? "—" : `${book.matchup.score} — ${matchLabel(book.matchup)}`;
@@ -382,7 +367,7 @@ function renderDetail(item) {
 
   detailEl.innerHTML = `
     <div class="detail-bar">
-      <p class="detail-kicker">Week ${state.board.week} · ${esc(market.label)}</p>
+      <p class="detail-kicker">Slate ${esc(String(state.board.week))} · ${esc(market.label)}</p>
       <button type="button" class="detail-close" aria-label="Close player card">×</button>
     </div>
     <div class="detail-scroll">
@@ -391,7 +376,7 @@ function renderDetail(item) {
       <div>
         <h2>${roleTitle(player)}${player.injury ? `<span class="out-tag">OUT</span>` : ""}</h2>
         <p>${esc(player.pos)} · ${esc(player.team)} ${esc(spot(player))}</p>
-        ${player.injury ? `<p class="out-note">Ruled out${player.injury.detail ? ` · ${esc(player.injury.detail)}` : ""} for week ${state.board.week}.</p>` : ""}
+        ${player.injury ? `<p class="out-note">Ruled out${player.injury.detail ? ` · ${esc(player.injury.detail)}` : ""} for this slate.</p>` : ""}
       </div>
     </div>
     <div class="line-row">
@@ -431,7 +416,7 @@ function renderDetail(item) {
       <p class="streak-note">All games are evaluated against the current line. An exact result ends the streak. Games the player did not play are skipped.${snapNote} Hit rate is a separate count.</p>
     </section>
     <table class="log">
-      <thead><tr><th>Week</th><th>Opp</th><th>Stat</th><th>Result</th></tr></thead>
+      <thead><tr><th>Date</th><th>Opp</th><th>Stat</th><th>Result</th></tr></thead>
       <tbody id="log-body">${logRows}</tbody>
     </table>
     </div>`;
@@ -444,13 +429,11 @@ function renderDetail(item) {
 function logMarkup(logs, dots, marketId) {
   return logs.slice(-10).reverse().map((game, index) => {
     const dot = dots[dots.length - 1 - index];
-    const label = marketId === "first_td"
-      ? (dot === "hit" ? "Yes" : dot === "miss" ? "No" : "Push")
-      : (dot === "hit" ? "Over" : dot === "miss" ? "Under" : "Push");
+    const label = dot === "hit" ? "Over" : dot === "miss" ? "Under" : "Push";
     const where = game.home ? "vs" : "@";
     const shown = formatPlayed(game.value, marketId);
     return `<tr>
-      <td>Wk ${game.week}</td>
+      <td>${esc(gameLabel(game))}</td>
       <td>${where} ${esc(game.opp)}</td>
       <td>${shown}</td>
       <td><span class="tag ${dot}">${label}</span></td>
@@ -477,7 +460,7 @@ function paintLine(player) {
   document.querySelector("#streak-line").textContent = `Current line: ${formatLine(line, market.unit)}`;
   const games = streak.games.map((game) => {
     const where = game.home ? "vs" : "@";
-    return `<li>Week ${game.week}: ${formatPlayed(game.value, market.id)} ${where} ${esc(game.opp)} ✓</li>`;
+    return `<li>${esc(gameLabel(game))}: ${formatPlayed(game.value, market.id)} ${where} ${esc(game.opp)} ✓</li>`;
   }).join("");
   document.querySelector("#streak-body").innerHTML = streak.games.length
     ? `<ol class="streak-games">${games}</ol>`
@@ -528,11 +511,11 @@ function renderChrome() {
     ? `Analyze props · ${board.lines.label}`
     : "Analyze props";
   document.querySelector("#lede").textContent = posted
-    ? `Week ${board.week} slate, ${start}–${end}. Every line is ${board.lines.label}, refreshed ${board.lines.fetchedOn}. Hit rate is the last 10 games over that number. Streak is the current run over or under the same line. Matchup 100 is the softest defense.`
-    : `Week ${board.week} slate, ${start}–${end}. Hit rate is the last 10 games over the line. Streak is the current run over or under that line. Matchup 100 is the softest defense.`;
+    ? `Slate ${start}–${end}. Every line is ${board.lines.label}, refreshed ${board.lines.fetchedOn}. Hit rate is the last 10 games over that number. Streak is the current run over or under the same line. Matchup 100 is the softest defense.`
+    : `Slate ${start}–${end}. Hit rate is the last 10 games over the line. Streak is the current run over or under that line. Matchup 100 is the softest defense.`;
   document.querySelector("#note").textContent = posted
-    ? `${board.lines.matched} props use the ${board.lines.label} number. A card with no price is still on the season average because that book has no line. Move a line and the price drops off. Hit rate and streak both update, and they stay separate. Stats through week ${board.throughWeek}. This is a research view, not a sportsbook.`
-    : `Lines start at the season average, snapped to a half point, until a SportsGameOdds key is added. Move the line and the hit rate and streak update separately. Stats through week ${board.throughWeek}. Source: ${board.source}. This is a research view, not a sportsbook.`;
+    ? `${board.lines.matched} props use the ${board.lines.label} number. A card with no price is still on the season average because that book has no line. Move a line and the price drops off. Hit rate and streak both update, and they stay separate. Stats through ${board.throughWeek}. This is a research view, not a sportsbook.`
+    : `Lines start at the season average, snapped to a half point, until a SportsGameOdds key is added (or mock fixtures are loaded). Move the line and the hit rate and streak update separately. Stats through ${board.throughWeek}. Source: ${board.source}. This is a research view, not a sportsbook.`;
 
   const matchup = document.querySelector("#matchup");
   const selected = state.matchup;

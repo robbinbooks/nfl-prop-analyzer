@@ -1,0 +1,293 @@
+{
+  "label": "Mock DraftKings",
+  "lines": [
+    {
+      "playerId": "3032977",
+      "market": "pts",
+      "line": 27.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3032977",
+      "market": "reb",
+      "line": 9.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3032977",
+      "market": "ast",
+      "line": 5.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3032977",
+      "market": "pra",
+      "line": 42.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3917376",
+      "market": "pts",
+      "line": 27.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3917376",
+      "market": "reb",
+      "line": 6.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3917376",
+      "market": "ast",
+      "line": 4.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3917376",
+      "market": "pra",
+      "line": 38.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "6450",
+      "market": "pts",
+      "line": 27.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "6450",
+      "market": "reb",
+      "line": 6.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "6450",
+      "market": "ast",
+      "line": 3.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "6450",
+      "market": "pra",
+      "line": 36.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4594268",
+      "market": "pts",
+      "line": 27.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4594268",
+      "market": "reb",
+      "line": 4.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4594268",
+      "market": "ast",
+      "line": 3.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4594268",
+      "market": "pra",
+      "line": 35.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4431678",
+      "market": "pts",
+      "line": 26.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4431678",
+      "market": "reb",
+      "line": 4.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4431678",
+      "market": "ast",
+      "line": 6.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4431678",
+      "market": "pra",
+      "line": 37.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4066336",
+      "market": "pts",
+      "line": 26.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4066336",
+      "market": "reb",
+      "line": 6.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4066336",
+      "market": "ast",
+      "line": 2.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "4066336",
+      "market": "pra",
+      "line": 35.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3908809",
+      "market": "pts",
+      "line": 26.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3908809",
+      "market": "reb",
+      "line": 4.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3908809",
+      "market": "ast",
+      "line": 5.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3908809",
+      "market": "pra",
+      "line": 36.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3975",
+      "market": "pts",
+      "line": 26.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3975",
+      "market": "reb",
+      "line": 3.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3975",
+      "market": "ast",
+      "line": 4.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3975",
+      "market": "pra",
+      "line": 34.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3059318",
+      "market": "pts",
+      "line": 26.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3059318",
+      "market": "reb",
+      "line": 7.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3059318",
+      "market": "ast",
+      "line": 4.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3059318",
+      "market": "pra",
+      "line": 38.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3934672",
+      "market": "pts",
+      "line": 25.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3934672",
+      "market": "reb",
+      "line": 3.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3934672",
+      "market": "ast",
+      "line": 6.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3934672",
+      "market": "pra",
+      "line": 35.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3202",
+      "market": "pts",
+      "line": 25.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3202",
+      "market": "reb",
+      "line": 5.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3202",
+      "market": "ast",
+      "line": 4.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3202",
+      "market": "pra",
+      "line": 35.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3136193",
+      "market": "pts",
+      "line": 24.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3136193",
+      "market": "reb",
+      "line": 3.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3136193",
+      "market": "ast",
+      "line": 5.5,
+      "odds": "-110"
+    },
+    {
+      "playerId": "3136193",
+      "market": "pra",
+      "line": 34.5,
+      "odds": "-110"
+    }
+  ]
+}

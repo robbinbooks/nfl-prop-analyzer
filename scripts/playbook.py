@@ -1,4 +1,4 @@
-"""Daily Playbook pull for public betting splits and the NFL injury report.
+"""Daily Playbook pull for public betting splits and the NBA injury report.
 
 One splits call and one injuries call cover the whole slate. The result is
 cached for the Eastern day so a rebuild does not spend the free allowance again.
@@ -19,16 +19,19 @@ KEY_FILE = ROOT / "data" / "playbook_api_key"
 EASTERN = ZoneInfo("America/New_York")
 
 NICKNAMES = {
-    "CARDINALS": "ARI", "FALCONS": "ATL", "RAVENS": "BAL", "BILLS": "BUF",
-    "PANTHERS": "CAR", "BEARS": "CHI", "BENGALS": "CIN", "BROWNS": "CLE",
-    "COWBOYS": "DAL", "BRONCOS": "DEN", "LIONS": "DET", "PACKERS": "GB",
-    "TEXANS": "HOU", "COLTS": "IND", "JAGUARS": "JAX", "CHIEFS": "KC",
-    "RAIDERS": "LV", "CHARGERS": "LAC", "RAMS": "LA", "DOLPHINS": "MIA",
-    "VIKINGS": "MIN", "PATRIOTS": "NE", "SAINTS": "NO", "GIANTS": "NYG",
-    "JETS": "NYJ", "EAGLES": "PHI", "STEELERS": "PIT", "SEAHAWKS": "SEA",
-    "49ERS": "SF", "BUCCANEERS": "TB", "TITANS": "TEN", "COMMANDERS": "WAS",
+    "HAWKS": "ATL", "CELTICS": "BOS", "NETS": "BKN", "HORNETS": "CHA",
+    "BULLS": "CHI", "CAVALIERS": "CLE", "MAVERICKS": "DAL", "NUGGETS": "DEN",
+    "PISTONS": "DET", "WARRIORS": "GSW", "ROCKETS": "HOU", "PACERS": "IND",
+    "CLIPPERS": "LAC", "LAKERS": "LAL", "GRIZZLIES": "MEM", "HEAT": "MIA",
+    "BUCKS": "MIL", "TIMBERWOLVES": "MIN", "PELICANS": "NOP", "KNICKS": "NYK",
+    "THUNDER": "OKC", "MAGIC": "ORL", "76ERS": "PHI", "SIXERS": "PHI",
+    "SUNS": "PHX", "BLAZERS": "POR", "TRAIL BLAZERS": "POR", "KINGS": "SAC",
+    "SPURS": "SAS", "RAPTORS": "TOR", "JAZZ": "UTAH", "WIZARDS": "WAS",
 }
-TO_GAME = {"LAR": "LA", "WSH": "WAS", "ARZ": "ARI", "JAC": "JAX"}
+TO_GAME = {
+    "BRK": "BKN", "BRO": "BKN", "PHO": "PHX", "GS": "GSW", "NO": "NOP",
+    "NY": "NYK", "SA": "SAS", "UTA": "UTAH", "WSH": "WAS", "CHO": "CHA",
+}
 LISTED = {"out", "doubtful"}
 
 
@@ -51,12 +54,15 @@ def team_code(name: str) -> str:
         return ""
     if text in TO_GAME:
         return TO_GAME[text]
-    if text in set(NICKNAMES.values()) or text in {"LA", "WAS", "ARI", "JAX"}:
-        return text
+    if text in set(NICKNAMES.values()) or text in ABBRS:
+        return "UTAH" if text == "UTA" else text
     for nickname, code in NICKNAMES.items():
         if text == nickname or text.endswith(" " + nickname):
             return code
     return ""
+
+
+ABBRS = set(NICKNAMES.values()) | {"UTA"}
 
 
 def percent(node: dict, key: str) -> int | None:
@@ -124,7 +130,7 @@ def parse_injuries(payload: dict) -> dict:
 
 
 def request_json(path: str, api_key: str) -> dict | None:
-    url = f"https://api.playbook-api.com/v1/{path}?league=NFL"
+    url = f"https://api.playbook-api.com/v1/{path}?league=NBA"
     result = subprocess.run(
         ["curl", "-sS", "--max-time", "30", "-w", "\n%{http_code}", "-H", f"x-api-key: {api_key}", url],
         capture_output=True,

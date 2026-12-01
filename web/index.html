@@ -3,25 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NFL Prop Analyzer</title>
+  <title>NBA Prop Analyzer</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow:ital,wght@0,600;0,700;1,700&family=Sora:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=20261130e">
+  <link rel="stylesheet" href="styles.css?v=20261201a">
 </head>
 <body>
   <div class="shell">
   <nav class="rail" aria-label="Sections">
-    <p class="rail-brand">NFL</p>
+    <p class="rail-brand">NBA</p>
     <button type="button" class="rail-tab" data-view="props" aria-pressed="true">Prop Analyzer</button>
     <button type="button" class="rail-tab" data-view="money" aria-pressed="false">Smart Money</button>
   </nav>
   <div class="shell-main">
   <div class="app" id="view-props">
     <header class="top">
-      <p class="eyebrow">NFL · Week <span id="week">—</span></p>
+      <p class="eyebrow">NBA · Slate <span id="week">—</span></p>
       <h1>Prop Analyzer</h1>
-      <p class="lede" id="lede">Loading this week’s slate…</p>
+      <p class="lede" id="lede">Loading tonight’s slate…</p>
     </header>
 
     <div class="layout">
@@ -83,16 +83,16 @@
   </div>
   <div class="app view-money" id="view-money" hidden>
     <header class="top">
-      <p class="eyebrow">NFL · Week <span id="money-week">—</span></p>
+      <p class="eyebrow">NBA · Slate <span id="money-week">—</span></p>
       <h1>Smart Money</h1>
-      <p class="lede" id="money-lede">Loading this week’s games…</p>
+      <p class="lede" id="money-lede">Loading tonight’s games…</p>
     </header>
     <div id="money-list" class="money-list"></div>
     <p class="note" id="money-note"></p>
   </div>
   </div>
   </div>
-  <script src="app.js?v=20261130e"></script>
-  <script src="smart.js?v=20261130c"></script>
+  <script src="app.js?v=20261201a"></script>
+  <script src="smart.js?v=20261201a"></script>
 </body>
 </html>

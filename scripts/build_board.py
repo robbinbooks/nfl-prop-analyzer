@@ -1,530 +1,75 @@
 #!/usr/bin/env python3
-"""Build the Week board from nflverse schedule, roster, and weekly player stats.
+"""Build the NBA prop board from ESPN scoreboard, rosters, and gamelogs.
 
-Lines are a season-average baseline (nearest half-point), not sportsbook prices.
-Hit rate is how often the player cleared that line. Matchup is a separate 0–100
-score for how favorable the opponent and game situation are for that prop.
+Lines start as a season-average baseline (nearest half-point). Hit rate is how
+often the player cleared that line. Matchup is a separate 0–100 score for how
+favorable the opponent and game situation are for that prop.
 """
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 import re
-import subprocess
+import time
+import urllib.error
 import urllib.request
-from collections import defaultdict
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from attach_lines import attach
+from matchup_engine import OMITTED, matchup_for
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
 OUT = ROOT / "web" / "data" / "board.json"
-SEASON = 2026
-
-SOURCES = {
-    "games.csv": "https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv",
-    "roster_2026.csv": "https://github.com/nflverse/nflverse-data/releases/download/rosters/roster_2026.csv",
-    "stats_player_week_2026.csv": "https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_2026.csv",
-    "snap_counts_2026.csv": "https://github.com/nflverse/nflverse-data/releases/download/snap_counts/snap_counts_2026.csv",
-    "play_by_play_2026.csv": "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2026.csv",
-}
-
-NICKNAMES = {
-    "ARI": "Cardinals", "ATL": "Falcons", "BAL": "Ravens", "BUF": "Bills",
-    "CAR": "Panthers", "CHI": "Bears", "CIN": "Bengals", "CLE": "Browns",
-    "DAL": "Cowboys", "DEN": "Broncos", "DET": "Lions", "GB": "Packers",
-    "HOU": "Texans", "IND": "Colts", "JAX": "Jaguars", "KC": "Chiefs",
-    "LV": "Raiders", "LAC": "Chargers", "LA": "Rams", "LAR": "Rams", "MIA": "Dolphins",
-    "MIN": "Vikings", "NE": "Patriots", "NO": "Saints", "NYG": "Giants",
-    "NYJ": "Jets", "PHI": "Eagles", "PIT": "Steelers", "SEA": "Seahawks",
-    "SF": "49ers", "TB": "Buccaneers", "TEN": "Titans", "WAS": "Commanders",
-}
+EASTERN = ZoneInfo("America/New_York")
+UA = {"User-Agent": "nba-prop-analyzer/0.1 (+local research board)"}
 
 MARKETS = [
-    {
-        "id": "rec_yds",
-        "label": "Rec Yds",
-        "unit": "rec yds",
-        "stat_label": "receiving yards",
-        "positions": {"WR", "TE", "RB"},
-        "value": lambda r: num(r, "receiving_yards"),
-        "played": lambda r: num(r, "targets") > 0 or num(r, "receptions") > 0,
-        "volume": lambda r: num(r, "targets"),
-        "min_volume": 25,
-        "min_games": 4,
-        "group": "position",
-        "count_snaps": True,
-    },
-    {
-        "id": "receptions",
-        "label": "Receptions",
-        "unit": "rec",
-        "stat_label": "receptions",
-        "positions": {"WR", "TE", "RB"},
-        "value": lambda r: num(r, "receptions"),
-        "played": lambda r: num(r, "targets") > 0 or num(r, "receptions") > 0,
-        "volume": lambda r: num(r, "targets"),
-        "min_volume": 25,
-        "min_games": 4,
-        "group": "position",
-        "count_snaps": True,
-    },
-    {
-        "id": "rush_yds",
-        "label": "Rush Yds",
-        "unit": "rush yds",
-        "stat_label": "rushing yards",
-        "positions": {"RB", "QB", "WR"},
-        "value": lambda r: num(r, "rushing_yards"),
-        "played": lambda r: num(r, "carries") > 0,
-        "volume": lambda r: num(r, "carries"),
-        "min_volume": 25,
-        "min_games": 4,
-        "group": "position",
-        "count_snaps": True,
-        "snap_positions": {"RB", "QB", "WR"},
-    },
-    {
-        "id": "rush_att",
-        "label": "Rush Att",
-        "unit": "rush att",
-        "stat_label": "rushing attempts",
-        "positions": {"RB", "QB", "WR"},
-        "value": lambda r: num(r, "carries"),
-        "played": lambda r: num(r, "carries") > 0,
-        "volume": lambda r: num(r, "carries"),
-        "min_volume": 25,
-        "min_games": 4,
-        "group": "position",
-        "count_snaps": True,
-        "snap_positions": {"RB", "QB", "WR"},
-    },
-    {
-        "id": "pass_yds",
-        "label": "Pass Yds",
-        "unit": "pass yds",
-        "stat_label": "passing yards",
-        "positions": {"QB"},
-        "value": lambda r: num(r, "passing_yards"),
-        "played": lambda r: num(r, "attempts") > 0,
-        "volume": lambda r: num(r, "attempts"),
-        "min_volume": 120,
-        "min_games": 4,
-        "group": "QB",
-    },
-    {
-        "id": "pass_tds",
-        "label": "Pass TDs",
-        "unit": "pass TD",
-        "stat_label": "passing touchdowns",
-        "positions": {"QB"},
-        "value": lambda r: num(r, "passing_tds"),
-        "played": lambda r: num(r, "attempts") > 0,
-        "volume": lambda r: num(r, "attempts"),
-        "min_volume": 120,
-        "min_games": 4,
-        "group": "QB",
-    },
-    {
-        "id": "anytime_td",
-        "label": "Anytime TD",
-        "unit": "TD",
-        "stat_label": "touchdowns",
-        "positions": {"WR", "RB", "TE", "QB"},
-        "value": lambda r: num(r, "rushing_tds") + num(r, "receiving_tds"),
-        "played": lambda r: num(r, "carries") + num(r, "targets") + num(r, "attempts") > 0,
-        "volume": lambda r: num(r, "carries") + num(r, "targets"),
-        "min_volume": 15,
-        "min_games": 4,
-        "group": "position",
-    },
-    {
-        "id": "first_td",
-        "label": "First TD",
-        "unit": "TD",
-        "stat_label": "first touchdowns",
-        "positions": {"QB", "RB", "WR", "TE", "FB"},
-        "value": lambda r: 0,
-        "played": lambda r: False,
-        "volume": lambda r: 0,
-        "min_volume": 0,
-        "min_games": 1,
-        "group": "position",
-        "kind": "first_td",
-    },
+    {"id": "pts", "label": "Points", "unit": "pts", "min_avg": 8.0, "min_games": 3},
+    {"id": "reb", "label": "Rebounds", "unit": "reb", "min_avg": 3.0, "min_games": 3},
+    {"id": "ast", "label": "Assists", "unit": "ast", "min_avg": 2.0, "min_games": 3},
+    {"id": "fg3m", "label": "Threes", "unit": "3PM", "min_avg": 0.8, "min_games": 3},
+    {"id": "stl", "label": "Steals", "unit": "stl", "min_avg": 0.7, "min_games": 3},
+    {"id": "blk", "label": "Blocks", "unit": "blk", "min_avg": 0.6, "min_games": 3},
+    {"id": "pra", "label": "PRA", "unit": "PRA", "min_avg": 15.0, "min_games": 3},
+    {"id": "pr", "label": "Pts+Reb", "unit": "P+R", "min_avg": 12.0, "min_games": 3},
+    {"id": "pa", "label": "Pts+Ast", "unit": "P+A", "min_avg": 12.0, "min_games": 3},
+    {"id": "ra", "label": "Reb+Ast", "unit": "R+A", "min_avg": 6.0, "min_games": 3},
 ]
 
-
-def num(row: dict, key: str) -> float:
-    raw = row.get(key) or 0
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def curl_bytes(url: str, dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        ["curl", "-fsSL", "-o", str(dest), url],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"download failed: {url}")
+NICKNAMES = {
+    "ATL": "Hawks", "BOS": "Celtics", "BKN": "Nets", "CHA": "Hornets",
+    "CHI": "Bulls", "CLE": "Cavaliers", "DAL": "Mavericks", "DEN": "Nuggets",
+    "DET": "Pistons", "GSW": "Warriors", "HOU": "Rockets", "IND": "Pacers",
+    "LAC": "Clippers", "LAL": "Lakers", "MEM": "Grizzlies", "MIA": "Heat",
+    "MIL": "Bucks", "MIN": "Timberwolves", "NOP": "Pelicans", "NYK": "Knicks",
+    "OKC": "Thunder", "ORL": "Magic", "PHI": "76ers", "PHX": "Suns",
+    "POR": "Trail Blazers", "SAC": "Kings", "SAS": "Spurs", "TOR": "Raptors",
+    "UTAH": "Jazz", "WAS": "Wizards",
+}
 
 
-def espn_player_id(athlete: dict) -> str:
-    for link in athlete.get("links") or []:
-        href = link.get("href") or ""
-        match = re.search(r"/id/(\d+)", href)
-        if match:
-            return match.group(1)
-    return ""
-
-
-def current_outs(week: int, roster_rows: list[dict]) -> dict[str, dict]:
-    """Game-status Out for this week. nflverse when the report is posted, otherwise ESPN."""
-    injury_file = RAW / "injuries_2026.csv"
-    try:
-        curl_bytes(
-            "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2026.csv",
-            injury_file,
-        )
-    except RuntimeError as error:
-        print(f"injury download skipped: {error}")
-
-    outs: dict[str, dict] = {}
-    if injury_file.exists():
-        with injury_file.open(newline="") as handle:
-            week_rows = [
-                row for row in csv.DictReader(handle)
-                if row.get("season_type") in ("", "REG") and row.get("week") == str(week)
-            ]
-        posted = [row for row in week_rows if (row.get("report_status") or "").strip()]
-        if posted:
-            for row in posted:
-                if row["report_status"].strip().lower() != "out" or not row.get("gsis_id"):
-                    continue
-                outs[row["gsis_id"]] = {
-                    "status": "Out",
-                    "detail": (row.get("report_primary_injury") or "").strip(),
-                }
-            print(f"nflverse week {week} outs {len(outs)}")
-            return outs
-
-    ordered = sorted(roster_rows, key=lambda row: int(row.get("week") or 0))
-    espn_to_gsis = {
-        row["espn_id"]: row["gsis_id"]
-        for row in ordered
-        if row.get("espn_id") and row.get("gsis_id")
-    }
-    names = {
-        (row.get("team"), (row.get("full_name") or "").lower()): row.get("gsis_id")
-        for row in ordered
-        if row.get("gsis_id")
-    }
-    espn_path = RAW / "espn_injuries.json"
-    try:
-        curl_bytes("https://site.api.espn.com/apis/site/v2/sports/football/nfl/injuries", espn_path)
-    except RuntimeError as error:
-        print(f"injury download skipped: {error}")
-    if not espn_path.exists():
-        return outs
-    try:
-        feed = json.loads(espn_path.read_text())
-    except json.JSONDecodeError as error:
-        print(f"injury feed skipped: {error}")
-        return outs
-
-    for team in feed.get("injuries") or []:
-        for item in team.get("injuries") or []:
-            if (item.get("status") or "").strip().lower() != "out":
-                continue
-            athlete = item.get("athlete") or {}
-            gsis = espn_to_gsis.get(espn_player_id(athlete))
-            if not gsis:
-                abbr = ((athlete.get("team") or {}).get("abbreviation") or "").upper()
-                if abbr == "WSH":
-                    abbr = "WAS"
-                if abbr == "LAR":
-                    abbr = "LA"
-                gsis = names.get((abbr, (athlete.get("displayName") or "").lower()))
-            if not gsis:
-                continue
-            detail = ""
-            details = item.get("details") or {}
-            if isinstance(details, dict):
-                detail = (details.get("type") or "").strip()
-            outs[gsis] = {"status": "Out", "detail": detail}
-    print(f"espn outs matched {len(outs)}")
-    return outs
-
-
-def download() -> None:
+def http_json(url: str, cache_name: str | None = None, max_age: int = 6 * 3600) -> dict:
     RAW.mkdir(parents=True, exist_ok=True)
-    for name, url in SOURCES.items():
-        dest = RAW / name
-        if dest.exists() and dest.stat().st_size > 0:
-            continue
-        print(f"downloading {name}")
+    dest = RAW / cache_name if cache_name else None
+    if dest and dest.exists() and (time.time() - dest.stat().st_mtime) < max_age:
         try:
-            urllib.request.urlretrieve(url, dest)
-        except Exception as error:
-            print(f"download retry for {name}: {error}")
-            curl_bytes(url, dest)
-
-
-def canon_team(code: str) -> str:
-    return "LA" if code == "LAR" else code
-
-
-def assign_roles(chart: list[dict], unavailable: set[str], extras: list[tuple[str, str, str, float]]) -> dict[str, str]:
-    """Number available WR, RB, and TE players for this week.
-
-    chart rows are team, pos, rank, and gsis. Players in unavailable are skipped,
-    so the next player on the chart becomes WR1, RB1, or TE1. extras are players
-    the chart does not list: gsis, team, pos, usage. Higher usage is numbered next.
-    """
-    grouped: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
-    for row in chart:
-        pos = row.get("pos") or ""
-        gsis = row.get("gsis") or ""
-        if pos not in {"WR", "RB", "TE"} or not gsis or gsis in unavailable:
-            continue
-        try:
-            rank = int(row.get("rank") or 99)
-        except (TypeError, ValueError):
-            rank = 99
-        grouped[(canon_team(row.get("team") or ""), pos)].append((rank, gsis))
-
-    roles: dict[str, str] = {}
-    cursor: dict[tuple[str, str], int] = {}
-    seen: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for key, items in grouped.items():
-        number = 1
-        for _rank, gsis in sorted(items):
-            if gsis in seen[key]:
-                continue
-            seen[key].add(gsis)
-            roles[gsis] = f"{key[1]}{number}"
-            number += 1
-        cursor[key] = number
-
-    pending: dict[tuple[str, str], list[tuple[float, str]]] = defaultdict(list)
-    for gsis, team, pos, usage in extras:
-        if pos not in {"WR", "RB", "TE"} or not gsis or gsis in unavailable or gsis in roles:
-            continue
-        key = (canon_team(team), pos)
-        if gsis in seen[key]:
-            continue
-        pending[key].append((-(usage or 0), gsis))
-    for key, items in pending.items():
-        number = cursor.get(key, 1)
-        for _usage, gsis in sorted(items):
-            if gsis in seen[key]:
-                continue
-            seen[key].add(gsis)
-            roles[gsis] = f"{key[1]}{number}"
-            number += 1
-    return roles
-
-
-def latest_skill_chart(path: Path) -> list[dict]:
-    """Wide receivers, running backs, and tight ends from the newest chart snapshot."""
-    latest = ""
-    kept: list[dict] = []
-    with path.open(newline="") as handle:
-        for row in csv.DictReader(handle):
-            stamp = row.get("dt") or ""
-            if stamp > latest:
-                latest = stamp
-                kept = []
-            if stamp != latest or row.get("pos_abb") not in {"WR", "RB", "TE"}:
-                continue
-            kept.append({
-                "team": row.get("team") or "",
-                "pos": row.get("pos_abb") or "",
-                "rank": row.get("pos_rank") or "",
-                "gsis": row.get("gsis_id") or "",
-            })
-    print(f"depth chart {latest} skill rows {len(kept)}")
-    return kept
-
-
-def ensure_depth_chart() -> Path | None:
-    dest = RAW / "depth_charts_2026.csv"
-    fresh = dest.exists() and dest.stat().st_size > 0 and (datetime.now().timestamp() - dest.stat().st_mtime) < 18 * 3600
-    if fresh:
-        return dest
+            return json.loads(dest.read_text())
+        except json.JSONDecodeError:
+            pass
+    req = urllib.request.Request(url, headers=UA)
     try:
-        curl_bytes(
-            "https://github.com/nflverse/nflverse-data/releases/download/depth_charts/depth_charts_2026.csv",
-            dest,
-        )
-    except RuntimeError as error:
-        print(f"depth chart download skipped: {error}")
-    if dest.exists() and dest.stat().st_size > 0:
-        return dest
-    return None
-
-
-def week_unavailable(week: int, outs: dict[str, dict]) -> set[str]:
-    """Players who will not start. Out and doubtful come off the weekly chart."""
-    unavailable = set(outs)
-    injury_file = RAW / "injuries_2026.csv"
-    if not injury_file.exists():
-        return unavailable
-    with injury_file.open(newline="") as handle:
-        week_rows = [
-            row for row in csv.DictReader(handle)
-            if row.get("season_type") in ("", "REG") and row.get("week") == str(week)
-        ]
-    posted = [row for row in week_rows if (row.get("report_status") or "").strip()]
-    if not posted:
-        return unavailable
-    for row in posted:
-        status = row["report_status"].strip().lower()
-        if status in {"out", "doubtful"} and row.get("gsis_id"):
-            unavailable.add(row["gsis_id"])
-    return unavailable
-
-
-def offensive_snaps(roster_rows: list[dict]) -> dict[tuple[str, int], dict]:
-    """Games with an offensive snap, keyed by gsis id and week.
-
-    A receiving game with snaps but no target and no yard is still a played game.
-    Special-teams and defensive snaps do not count.
-    """
-    pfr_to_gsis = {}
-    name_team = {}
-    for row in roster_rows:
-        if row.get("pfr_id") and row.get("gsis_id"):
-            pfr_to_gsis[row["pfr_id"]] = row["gsis_id"]
-        if row.get("full_name") and row.get("gsis_id") and row.get("team"):
-            name_team[(row["full_name"].lower(), row["team"])] = row["gsis_id"]
-
-    played: dict[tuple[str, int], dict] = {}
-    snap_file = RAW / "snap_counts_2026.csv"
-    if not snap_file.exists():
-        return played
-    for snap in read_csv("snap_counts_2026.csv"):
-        if snap.get("game_type") not in ("", "REG") or num(snap, "offense_snaps") <= 0:
-            continue
-        week = int(snap["week"])
-        gsis = pfr_to_gsis.get(snap.get("pfr_player_id") or "")
-        if not gsis:
-            gsis = name_team.get(((snap.get("player") or "").lower(), snap.get("team")))
-        if not gsis:
-            continue
-        played[(gsis, week)] = {
-            "team": canon_team(snap.get("team") or ""),
-            "opp": canon_team(snap.get("opponent") or ""),
-        }
-    return played
-
-
-def td_group(position: str) -> str | None:
-    if position in {"WR", "RB", "TE"}:
-        return position
-    if position == "QB":
-        return "QB"
-    if position == "FB":
-        return "RB"
-    return None
-
-
-def first_touchdowns(current_week: int, roster: list[dict], stats: list[dict], games: list[dict]) -> tuple[dict, dict]:
-    """First touchdown of each played game.
-
-    The scorer is the player credited on the play, including returns and
-    defensive scores. The passer is not the scorer.
-    """
-    position_of: dict[str, str] = {}
-    for row in roster:
-        if row.get("gsis_id") and row.get("position"):
-            position_of[row["gsis_id"]] = row["position"]
-    for row in stats:
-        if row.get("player_id") and row.get("position"):
-            position_of.setdefault(row["player_id"], row["position"])
-
-    opponent: dict[tuple[int, str], str] = {}
-    for game in games:
-        if game.get("game_type") != "REG" or game.get("season") != str(SEASON):
-            continue
-        week = int(game["week"])
-        if week >= current_week:
-            continue
-        home = canon_team(game["home_team"])
-        away = canon_team(game["away_team"])
-        opponent[(week, home)] = away
-        opponent[(week, away)] = home
-
-    earliest: dict[str, tuple] = {}
-    pbp_file = RAW / "play_by_play_2026.csv"
-    if pbp_file.exists():
-        wanted = {"season", "season_type", "week", "game_id", "play_id", "touchdown", "td_player_id", "td_team", "posteam"}
-        with pbp_file.open(newline="") as handle:
-            reader = csv.reader(handle)
-            header = next(reader)
-            index = {name: i for i, name in enumerate(header) if name in wanted}
-
-            def column(row: list[str], name: str) -> str:
-                slot = index.get(name)
-                if slot is None or slot >= len(row):
-                    return ""
-                return row[slot]
-
-            for row in reader:
-                if column(row, "season") not in ("", str(SEASON)):
-                    continue
-                if column(row, "season_type") not in ("", "REG"):
-                    continue
-                if column(row, "touchdown") not in ("1", "1.0"):
-                    continue
-                player_id = column(row, "td_player_id")
-                if not player_id:
-                    continue
-                try:
-                    week = int(column(row, "week"))
-                    play_id = float(column(row, "play_id") or 0)
-                except ValueError:
-                    continue
-                if week >= current_week or week < 1:
-                    continue
-                game_id = column(row, "game_id")
-                team = canon_team(column(row, "td_team") or column(row, "posteam"))
-                previous = earliest.get(game_id)
-                if previous is None or play_id < previous[0]:
-                    earliest[game_id] = (play_id, week, player_id, team)
-
-    by_player: dict[str, dict[int, dict]] = defaultdict(dict)
-    allowed: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    for _play_id, week, player_id, team in earliest.values():
-        opp = opponent.get((week, team), "")
-        by_player[player_id][week] = {"team": team, "opp": opp}
-        group = td_group(position_of.get(player_id, ""))
-        if group and opp:
-            allowed[group][opp] += 1
-    print(f"first touchdowns {len(earliest)}")
-    return by_player, allowed
-
-
-def read_csv(name: str) -> list[dict]:
-    with (RAW / name).open(newline="") as handle:
-        return list(csv.DictReader(handle))
-
-
-def ordinal(n: int) -> str:
-    if 10 <= n % 100 <= 20:
-        suffix = "th"
-    else:
-        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
-    return f"{n}{suffix}"
+        with urllib.request.urlopen(req, timeout=45) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"HTTP {error.code} for {url}") from error
+    if dest:
+        dest.write_text(json.dumps(payload))
+    return payload
 
 
 def nearest_half(avg: float) -> float:
@@ -535,322 +80,506 @@ def nearest_half(avg: float) -> float:
     return min(candidates, key=lambda c: (abs(c - avg), c))
 
 
-def generosity(per_game: dict[str, float]) -> tuple[dict[str, int], dict[str, int], int]:
-    items = sorted(per_game.items(), key=lambda kv: (-kv[1], kv[0]))
-    rank: dict[str, int] = {}
-    index = 0
-    while index < len(items):
-        end = index
-        while end + 1 < len(items) and items[end + 1][1] == items[index][1]:
-            end += 1
-        for cursor in range(index, end + 1):
-            rank[items[cursor][0]] = index + 1
-        index = end + 1
-    count = len(items)
-    scores = {
-        team: round(100 * (count - place) / (count - 1)) if count > 1 else 50
-        for team, place in rank.items()
+def parse_made(value: str) -> float:
+    text = str(value or "0")
+    if "-" in text:
+        text = text.split("-", 1)[0]
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def parse_minutes(value: str) -> float:
+    text = str(value or "0")
+    if ":" in text:
+        minutes, seconds = text.split(":", 1)
+        try:
+            return float(minutes) + float(seconds) / 60.0
+        except ValueError:
+            return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def short_date(iso: str) -> str:
+    try:
+        stamp = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(EASTERN)
+    except ValueError:
+        return iso[:10]
+    return stamp.strftime("%-m/%-d")
+
+
+def kickoff_label(iso: str) -> str:
+    stamp = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(EASTERN)
+    return stamp.strftime("%a %-I:%M %p ET")
+
+
+def date_label(iso: str) -> str:
+    stamp = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(EASTERN)
+    return stamp.strftime("%b %-d")
+
+
+def slate_dates(days: int = 2) -> list[str]:
+    start = datetime.now(EASTERN).date()
+    return [(start + timedelta(days=offset)).strftime("%Y%m%d") for offset in range(days)]
+
+
+def load_scoreboard() -> tuple[list[dict], dict]:
+    events = []
+    meta = {}
+    for day in slate_dates(3):
+        payload = http_json(
+            f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={day}",
+            cache_name=f"scoreboard_{day}.json",
+            max_age=1800,
+        )
+        meta = payload.get("season") or meta
+        for event in payload.get("events") or []:
+            status = ((event.get("status") or {}).get("type") or {}).get("state")
+            if status == "post":
+                continue
+            events.append(event)
+        if len(events) >= 6:
+            break
+    return events, meta
+
+
+def team_from_competitor(comp: dict) -> dict:
+    team = comp.get("team") or {}
+    abbr = (team.get("abbreviation") or "").upper()
+    if abbr == "UTA":
+        abbr = "UTAH"
+    color = "#" + (team.get("color") or "7eb6ff")
+    logo = ""
+    for item in team.get("logos") or []:
+        logo = item.get("href") or logo
+        break
+    if not logo and abbr:
+        slug = "utah" if abbr == "UTAH" else abbr.lower()
+        logo = f"https://a.espncdn.com/i/teamlogos/nba/500/{slug}.png"
+    return {
+        "id": str(team.get("id") or ""),
+        "abbr": abbr,
+        "code": abbr,
+        "name": NICKNAMES.get(abbr) or team.get("name") or team.get("displayName") or abbr,
+        "logo": logo,
+        "color": color,
+        "home": comp.get("homeAway") == "home",
     }
-    return scores, rank, count
 
 
-def fmt_num(value: float) -> str:
-    if abs(value - round(value)) < 0.05:
-        return str(int(round(value)))
-    return f"{value:.1f}"
+def load_roster(team_id: str) -> list[dict]:
+    payload = http_json(
+        f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}/roster",
+        cache_name=f"roster_{team_id}.json",
+        max_age=12 * 3600,
+    )
+    athletes = payload.get("athletes") or []
+    # ESPN sometimes returns a flat list, sometimes position groups with items.
+    players = []
+    if athletes and "items" in athletes[0]:
+        for group in athletes:
+            players.extend(group.get("items") or [])
+    else:
+        players = athletes
+    return players
 
 
-def active_roster(roster: list[dict], week: int) -> dict[str, dict]:
-    """Active players for the slate.
+def load_injuries() -> dict[str, dict]:
+    try:
+        payload = http_json(
+            "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries",
+            cache_name="espn_injuries.json",
+            max_age=3600,
+        )
+    except RuntimeError as error:
+        print(f"injury feed skipped: {error}")
+        return {}
+    outs: dict[str, dict] = {}
+    for team in payload.get("injuries") or []:
+        for item in team.get("injuries") or []:
+            status = (item.get("status") or "").strip()
+            if status.lower() not in {"out", "doubtful"}:
+                continue
+            athlete = item.get("athlete") or {}
+            player_id = ""
+            for link in athlete.get("links") or []:
+                match = re.search(r"/id/(\d+)", link.get("href") or "")
+                if match:
+                    player_id = match.group(1)
+                    break
+            if not player_id:
+                continue
+            detail = ""
+            details = item.get("details") or {}
+            if isinstance(details, dict):
+                detail = (details.get("type") or "").strip()
+            outs[player_id] = {"status": status, "detail": detail}
+    print(f"espn outs/doubtful {len(outs)}")
+    return outs
 
-    nflverse keeps a full roster on the latest week only. Earlier weeks shrink
-    to a handful of cuts and trades, which would wipe the board on Monday.
-    """
-    by_week: dict[str, dict[str, dict]] = defaultdict(dict)
-    for row in roster:
-        if row.get("status") != "ACT" or not row.get("gsis_id"):
+
+def load_team_profile(team_id: str, abbr: str) -> dict:
+    payload = http_json(
+        f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}",
+        cache_name=f"team_{team_id}.json",
+        max_age=12 * 3600,
+    )
+    team = payload.get("team") or {}
+    stats = {}
+    for block in (team.get("record") or {}).get("items") or []:
+        if block.get("type") == "total":
+            for row in block.get("stats") or []:
+                stats[row.get("name")] = row.get("value")
+    try:
+        detail = http_json(
+            f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams/{team_id}/statistics",
+            cache_name=f"team_stats_{team_id}.json",
+            max_age=12 * 3600,
+        )
+        for category in ((detail.get("results") or {}).get("stats") or {}).get("categories") or []:
+            for row in category.get("stats") or []:
+                stats[row.get("name")] = row.get("value")
+    except RuntimeError as error:
+        print(f"team stats skipped for {abbr}: {error}")
+    ppg = float(stats.get("avgPoints") or stats.get("pointsFor") or 0)
+    papg = float(stats.get("avgPointsAgainst") or 0)
+    rpg = float(stats.get("avgRebounds") or 0)
+    apg = float(stats.get("avgAssists") or 0)
+    tpg = float(stats.get("avgThreePointFieldGoalsMade") or 0)
+    stl = float(stats.get("avgSteals") or 0)
+    blk = float(stats.get("avgBlocks") or 0)
+    tov = float(stats.get("avgTurnovers") or 0)
+    # Without opponent-split feeds, approximate "allowed" with league-inverted own rates
+    # plus points against as the main defensive signal.
+    return {
+        "id": team_id,
+        "abbr": abbr,
+        "ppg": ppg,
+        "papg": papg,
+        "rpg_allowed": max(40.0, 88.0 - rpg),  # crude board-share stand-in
+        "apg_allowed": max(20.0, 50.0 - apg * 0.35),
+        "tpg_allowed": max(8.0, 26.0 - tpg * 0.2),
+        "bpg_allowed": max(3.0, 10.0 - blk * 0.15),
+        "tov": tov,
+        "pace": ppg + papg,
+        "record": next(
+            (
+                block.get("summary")
+                for block in (team.get("record") or {}).get("items") or []
+                if block.get("type") == "total"
+            ),
+            "",
+        ),
+        "homeRecord": next(
+            (
+                block.get("summary")
+                for block in (team.get("record") or {}).get("items") or []
+                if block.get("type") == "home"
+            ),
+            "",
+        ),
+        "awayRecord": next(
+            (
+                block.get("summary")
+                for block in (team.get("record") or {}).get("items") or []
+                if block.get("type") == "road"
+            ),
+            "",
+        ),
+        "color": "#" + (team.get("color") or "7eb6ff"),
+        "logo": ((team.get("logos") or [{}])[0].get("href") or ""),
+        "name": NICKNAMES.get(abbr) or team.get("name") or abbr,
+    }
+
+
+def gamelog_values(stats: list, names: list[str]) -> dict[str, float]:
+    index = {name: i for i, name in enumerate(names)}
+
+    def at(name: str) -> str:
+        slot = index.get(name)
+        if slot is None or slot >= len(stats):
+            return "0"
+        return stats[slot]
+
+    points = parse_made(at("points"))
+    rebounds = parse_made(at("totalRebounds"))
+    assists = parse_made(at("assists"))
+    threes = parse_made(at("threePointFieldGoalsMade-threePointFieldGoalsAttempted"))
+    steals = parse_made(at("steals"))
+    blocks = parse_made(at("blocks"))
+    minutes = parse_minutes(at("minutes"))
+    return {
+        "minutes": minutes,
+        "pts": points,
+        "reb": rebounds,
+        "ast": assists,
+        "fg3m": threes,
+        "stl": steals,
+        "blk": blocks,
+        "pra": points + rebounds + assists,
+        "pr": points + rebounds,
+        "pa": points + assists,
+        "ra": rebounds + assists,
+    }
+
+
+def load_gamelog(player_id: str, season_year: int) -> list[dict]:
+    cache = f"gamelog_{player_id}_{season_year}.json"
+    try:
+        payload = http_json(
+            f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{player_id}/gamelog?season={season_year}",
+            cache_name=cache,
+            max_age=6 * 3600,
+        )
+    except RuntimeError:
+        try:
+            payload = http_json(
+                f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{player_id}/gamelog",
+                cache_name=cache,
+                max_age=6 * 3600,
+            )
+        except RuntimeError as error:
+            print(f"gamelog skipped {player_id}: {error}")
+            return []
+    names = payload.get("names") or []
+    events = payload.get("events") or {}
+    logs = []
+    for season in payload.get("seasonTypes") or []:
+        label = (season.get("displayName") or "").lower()
+        if "preseason" in label:
             continue
-        by_week[row.get("week") or ""].setdefault(row["gsis_id"], row)
-    preferred = by_week.get(str(week), {})
-    if len(preferred) >= 400:
-        return preferred
-    full = [
-        (int(key), rows)
-        for key, rows in by_week.items()
-        if key.isdigit() and len(rows) >= 400
-    ]
-    if not full:
-        return preferred
-    chosen_week, rows = max(full)
-    print(f"roster week {chosen_week} active players {len(rows)} for week {week} slate")
-    return rows
+        for category in season.get("categories") or []:
+            for row in category.get("events") or []:
+                event_id = str(row.get("eventId") or "")
+                event = events.get(event_id) or {}
+                values = gamelog_values(row.get("stats") or [], names)
+                if values["minutes"] <= 0:
+                    continue
+                opp = ((event.get("opponent") or {}).get("abbreviation") or "").upper()
+                if opp == "UTA":
+                    opp = "UTAH"
+                game_date = event.get("gameDate") or ""
+                logs.append({
+                    "week": short_date(game_date) if game_date else event_id[-4:],
+                    "date": game_date[:10],
+                    "opp": opp,
+                    "home": event.get("atVs") == "vs",
+                    "values": values,
+                })
+    logs.sort(key=lambda item: item.get("date") or "")
+    return logs
 
 
-def show_team(code: str) -> str:
-    return "LAR" if code == "LA" else code
+def market_value(values: dict, market_id: str) -> float:
+    return float(values.get(market_id) or 0.0)
+
+
+def build_context(team_profiles: dict[str, dict], players: list[dict]) -> dict:
+    league = {
+        "papg": [team["papg"] for team in team_profiles.values() if team.get("papg")],
+        "ppg": [team["ppg"] for team in team_profiles.values() if team.get("ppg")],
+        "rpg_allowed": [team["rpg_allowed"] for team in team_profiles.values()],
+        "apg_allowed": [team["apg_allowed"] for team in team_profiles.values()],
+        "tpg_allowed": [team["tpg_allowed"] for team in team_profiles.values()],
+        "bpg_allowed": [team["bpg_allowed"] for team in team_profiles.values()],
+        "tov": [team["tov"] for team in team_profiles.values()],
+        "pace": [team["pace"] for team in team_profiles.values()],
+        "volume": {market["id"]: [] for market in MARKETS},
+        "recent": {market["id"]: [] for market in MARKETS},
+    }
+    for player in players:
+        for market_id, book in player.get("markets", {}).items():
+            league["volume"][market_id].append(book.get("seasonAvg") or 0)
+            recent_logs = book.get("logs") or []
+            if recent_logs:
+                tail = recent_logs[-5:]
+                league["recent"][market_id].append(sum(item["value"] for item in tail) / len(tail))
+    return {"teams": team_profiles, "league": league}
 
 
 def main() -> None:
-    download()
-    games = read_csv("games.csv")
-    roster = read_csv("roster_2026.csv")
-    stats = read_csv("stats_player_week_2026.csv")
-
-    season_games = [
-        game for game in games
-        if game["season"] == str(SEASON) and game["game_type"] == "REG"
-    ]
-    open_weeks = sorted({int(game["week"]) for game in season_games if not game["home_score"]})
-    current_week = open_weeks[0] if open_weeks else max(int(game["week"]) for game in season_games)
-    played_games = [
-        game for game in season_games
-        if game["home_score"] and int(game["week"]) < current_week
-    ]
-    slate = [game for game in season_games if int(game["week"]) == current_week]
-    slate_days = sorted(game["gameday"] for game in slate)
+    events, season_meta = load_scoreboard()
+    season_year = int((season_meta or {}).get("year") or datetime.now(EASTERN).year)
+    # ESPN season year for 2026-27 is often 2027; gamelog filter uses display season.
+    gamelog_season = season_year - 1 if season_year > datetime.now(EASTERN).year else season_year
+    print(f"slate events {len(events)} season {season_year} gamelogSeason {gamelog_season}")
 
     team_game: dict[str, dict] = {}
-    for game in slate:
-        team_game[game["home_team"]] = {"opp": game["away_team"], "home": True}
-        team_game[game["away_team"]] = {"opp": game["home_team"], "home": False}
-
-    site: dict[tuple[int, str], bool] = {}
-    for game in played_games:
-        week = int(game["week"])
-        site[(week, game["home_team"])] = True
-        site[(week, game["away_team"])] = False
-
-    games_played: dict[str, int] = defaultdict(int)
-    for game in played_games:
-        games_played[game["home_team"]] += 1
-        games_played[game["away_team"]] += 1
-
-    roster_now = active_roster(roster, current_week)
-
-    outs = current_outs(current_week, roster)
-
-    by_player: dict[str, list[dict]] = defaultdict(list)
-    for row in stats:
-        if row.get("season_type") not in ("", "REG") or int(row["week"]) >= current_week:
+    team_ids: dict[str, str] = {}
+    slate_days = []
+    for event in events:
+        competition = (event.get("competitions") or [{}])[0]
+        comps = competition.get("competitors") or []
+        if len(comps) != 2:
             continue
-        by_player[row["player_id"]].append(row)
-
-    snaps = offensive_snaps(roster)
-    print(f"offensive snap games {len(snaps)}")
-    first_by_player, first_allowed = first_touchdowns(current_week, roster, stats, games)
-    from matchup_engine import OMITTED, build_context, load_blitz, load_environment, load_injuries, matchup_for
-
-    print("building matchup context")
-    matchup_context = build_context(
-        stats,
-        roster,
-        games_played,
-        current_week,
-        {"players": first_by_player, "allowed": first_allowed},
-        load_environment(),
-        load_injuries(current_week),
-        load_blitz(current_week),
-        injuries_known=(RAW / "injuries_2026.csv").exists(),
-    )
-    usage: dict[str, float] = defaultdict(float)
-    for player_id, rows in by_player.items():
-        for row in rows:
-            position = row.get("position") or ""
-            if position in {"WR", "TE"}:
-                usage[player_id] += num(row, "targets")
-            elif position == "RB":
-                usage[player_id] += num(row, "carries")
-    chart_path = ensure_depth_chart()
-    chart = latest_skill_chart(chart_path) if chart_path else []
-    extras = []
-    for player_id, active in roster_now.items():
-        position = active.get("position") or ""
-        if position in {"WR", "RB", "TE"}:
-            extras.append((player_id, active.get("team") or "", position, usage.get(player_id, 0)))
-    roles = assign_roles(chart, week_unavailable(current_week, outs), extras)
-    print(f"starting roles {len(roles)}")
-
-    player_ids = set(by_player)
-    player_ids.update(player_id for player_id, _week in snaps if player_id in roster_now)
-    player_ids.update(player_id for player_id in first_by_player if player_id in roster_now)
-
-    players = []
-    for player_id in player_ids:
-        rows = by_player.get(player_id, [])
-        active = roster_now.get(player_id)
-        if not active:
+        sides = {comp.get("homeAway"): team_from_competitor(comp) for comp in comps}
+        away = sides.get("away")
+        home = sides.get("home")
+        if not away or not home:
             continue
-        rows.sort(key=lambda row: int(row["week"]))
-        team = active["team"]
-        game = team_game.get(team)
-        if not game:
+        kickoff = event.get("date") or ""
+        slate_days.append(datetime.fromisoformat(kickoff.replace("Z", "+00:00")).astimezone(EASTERN).date().isoformat())
+        team_ids[away["abbr"]] = away["id"]
+        team_ids[home["abbr"]] = home["id"]
+        team_game[away["abbr"]] = {"opp": home["abbr"], "home": False, "eventId": event.get("id"), "kickoff": kickoff}
+        team_game[home["abbr"]] = {"opp": away["abbr"], "home": True, "eventId": event.get("id"), "kickoff": kickoff}
+
+    outs = load_injuries()
+    team_profiles = {}
+    for abbr, team_id in team_ids.items():
+        team_profiles[abbr] = load_team_profile(team_id, abbr)
+
+    roster_players = []
+    for abbr, team_id in team_ids.items():
+        for athlete in load_roster(team_id):
+            status = ((athlete.get("status") or {}).get("type") or "").lower()
+            if status and status not in {"active", ""}:
+                # keep injured listed players so OUT tags still show when relevant
+                pass
+            position = ((athlete.get("position") or {}).get("abbreviation") or "G").upper()
+            headshot = ((athlete.get("headshot") or {}).get("href") or "")
+            roster_players.append({
+                "id": str(athlete.get("id") or ""),
+                "name": athlete.get("displayName") or athlete.get("fullName") or "Player",
+                "pos": position[0] if position else "G",
+                "team": abbr,
+                "headshot": headshot,
+            })
+    roster_players = [player for player in roster_players if player["id"] and player["team"] in team_game]
+    print(f"roster players on slate {len(roster_players)}")
+
+    logs_by_id: dict[str, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futures = {
+            pool.submit(load_gamelog, player["id"], gamelog_season): player["id"]
+            for player in roster_players
+        }
+        for future in as_completed(futures):
+            player_id = futures[future]
+            try:
+                logs_by_id[player_id] = future.result()
+            except Exception as error:
+                print(f"gamelog failed {player_id}: {error}")
+                logs_by_id[player_id] = []
+
+    drafted = []
+    for player in roster_players:
+        game = team_game[player["team"]]
+        logs = logs_by_id.get(player["id"]) or []
+        if len(logs) < 2:
             continue
-        latest = rows[-1] if rows else {}
-        name = latest.get("player_display_name") or active.get("full_name") or latest.get("player_name")
-        position = active.get("position") or latest.get("position")
-        headshot = active.get("headshot_url") or latest.get("headshot_url") or ""
-        stats_by_week = {int(row["week"]): row for row in rows}
+        vacated = sum(
+            1 for other in roster_players
+            if other["team"] == player["team"]
+            and other["id"] in outs
+            and other["id"] != player["id"]
+        )
         markets_out = {}
         for market in MARKETS:
-            if position not in market["positions"]:
+            market_logs = []
+            for entry in logs:
+                market_logs.append({
+                    "week": entry["week"],
+                    "opp": entry["opp"],
+                    "home": entry["home"],
+                    "value": market_value(entry["values"], market["id"]),
+                })
+            values = [item["value"] for item in market_logs]
+            average = sum(values) / len(values) if values else 0.0
+            if len(market_logs) < market["min_games"] or average < market["min_avg"]:
                 continue
-            logs = []
-            volume = 0.0
-            if market.get("kind") == "first_td":
-                seen: set[int] = set()
-                if position in market["positions"]:
-                    for row in rows:
-                        week = int(row["week"])
-                        touched = (
-                            num(row, "carries") + num(row, "targets") + num(row, "attempts") > 0
-                            or num(row, "rushing_yards") + num(row, "receiving_yards") > 0
-                        )
-                        if not touched:
-                            continue
-                        seen.add(week)
-                        logs.append({
-                            "week": week,
-                            "opp": show_team(row["opponent_team"]),
-                            "home": site.get((week, row["team"]), False),
-                            "value": 1.0 if week in first_by_player.get(player_id, {}) else 0.0,
-                        })
-                    for week in range(1, current_week):
-                        snap = snaps.get((player_id, week))
-                        if not snap or week in seen:
-                            continue
-                        seen.add(week)
-                        logs.append({
-                            "week": week,
-                            "opp": show_team(snap["opp"]),
-                            "home": site.get((week, snap["team"]), False),
-                            "value": 1.0 if week in first_by_player.get(player_id, {}) else 0.0,
-                        })
-                for week, info in first_by_player.get(player_id, {}).items():
-                    if week in seen:
-                        continue
-                    logs.append({
-                        "week": week,
-                        "opp": show_team(info["opp"]),
-                        "home": site.get((week, info["team"]), False),
-                        "value": 1.0,
-                    })
-                logs.sort(key=lambda entry: entry["week"])
-                volume = float(len(logs))
-                # First TD is only for offensive players who have scored one.
-                if not any(entry["value"] >= 1 for entry in logs):
-                    continue
-            else:
-                for row in rows:
-                    if not market["played"](row):
-                        continue
-                    volume += market["volume"](row)
-                    logs.append({
-                        "week": int(row["week"]),
-                        "opp": show_team(row["opponent_team"]),
-                        "home": site.get((int(row["week"]), row["team"]), False),
-                        "value": market["value"](row),
-                    })
-                snap_positions = market.get("snap_positions", market["positions"])
-                if market.get("count_snaps") and position in snap_positions:
-                    # An offensive snap with no production in this stat is a played 0.
-                    # Receiving uses targets and yards. Rushing uses carries, for
-                    # running backs, quarterbacks, and receivers. A week already logged stays.
-                    seen = {entry["week"] for entry in logs}
-                    for week in range(1, current_week):
-                        snap = snaps.get((player_id, week))
-                        if not snap or week in seen:
-                            continue
-                        stat = stats_by_week.get(week, {})
-                        logs.append({
-                            "week": week,
-                            "opp": show_team(snap["opp"]),
-                            "home": site.get((week, snap["team"]), False),
-                            "value": market["value"](stat),
-                        })
-                    logs.sort(key=lambda entry: entry["week"])
-            # Full sample stays on the board. One played game stays only when the
-            # sportsbook has a line, so a new starter is not hidden.
-            qualified = len(logs) >= market["min_games"] and volume >= market["min_volume"]
-            if not qualified and not logs:
-                continue
-            # Home/away for past games is display-only; this week is what the card uses.
-            values = [entry["value"] for entry in logs]
-            average = sum(values) / len(values) if values else 0
-            result = matchup_for(
-                matchup_context,
-                market["id"],
-                position,
-                player_id,
-                team,
-                game["opp"],
-            )
-            result.pop("legacyScore", None)
+            # Keep a bounded recent window in the published board.
+            kept_logs = market_logs[-15:]
             markets_out[market["id"]] = {
-                "line": 0.5 if market.get("kind") == "first_td" else nearest_half(average),
+                "line": nearest_half(average),
                 "seasonAvg": round(average, 2),
-                "qualified": qualified,
-                "games": len(logs),
-                "logs": logs,
-                "matchup": {
-                    "score": result["score"],
-                    "label": result["label"],
-                    "summary": result["summary"],
-                    "reasons": result["reasons"],
-                    "unavailable": result["unavailable"],
-                    "blurb": result["summary"],
-                },
+                "qualified": True,
+                "games": len(market_logs),
+                "logs": kept_logs,
+                "matchup": {"score": None, "label": "Pending", "summary": "", "reasons": [], "unavailable": [], "blurb": ""},
+                "_volume": average,
+                "_recent": sum(item["value"] for item in market_logs[-5:]) / max(1, len(market_logs[-5:])),
+                "_vacated": vacated,
             }
         if not markets_out:
             continue
-        players.append({
-            "id": player_id,
-            "name": name,
-            "pos": position,
-            "team": show_team(team),
-            "club": NICKNAMES.get(team, ""),
-            "opponent": show_team(game["opp"]),
+        drafted.append({
+            "id": player["id"],
+            "name": player["name"],
+            "pos": player["pos"],
+            "team": player["team"],
+            "club": NICKNAMES.get(player["team"], ""),
+            "opponent": game["opp"],
             "home": game["home"],
-            "headshot": headshot,
-            "injury": outs.get(player_id),
-            "role": roles.get(player_id),
+            "headshot": player["headshot"],
+            "injury": outs.get(player["id"]),
             "markets": markets_out,
         })
 
-    players.sort(key=lambda player: player["name"])
+    context = build_context(team_profiles, drafted)
+    for player in drafted:
+        for market_id, book in player["markets"].items():
+            result = matchup_for(
+                context,
+                market_id,
+                {
+                    "team": player["team"],
+                    "home": player["home"],
+                    "volume": book.pop("_volume", book["seasonAvg"]),
+                    "recent": book.pop("_recent", book["seasonAvg"]),
+                    "vacated": book.pop("_vacated", 0),
+                    "implied": None,
+                    "total_env": None,
+                },
+                player["opponent"],
+            )
+            book["matchup"] = {
+                "score": result["score"],
+                "label": result["label"],
+                "summary": result["summary"],
+                "reasons": result["reasons"],
+                "unavailable": result["unavailable"],
+                "blurb": result["blurb"],
+            }
+
+    drafted.sort(key=lambda item: item["name"])
+    slate_days = sorted(set(slate_days))
     payload = {
-        "season": SEASON,
-        "week": current_week,
-        "throughWeek": current_week - 1,
+        "season": season_year,
+        "week": slate_days[0][5:].replace("-", "/") if slate_days else "—",
+        "throughWeek": "season",
         "slateStart": slate_days[0] if slate_days else "",
         "slateEnd": slate_days[-1] if slate_days else "",
-        "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": "nflverse weekly player stats, rosters, schedules, snap counts, and charting",
-        "matchupModel": {"version": 2, "weights": "scripts/matchup_engine.py", "omitted": OMITTED},
-        "markets": [
-            {"id": market["id"], "label": market["label"], "unit": market["unit"]}
-            for market in MARKETS
-        ],
-        "players": players,
+        "generatedAt": datetime.now(EASTERN).strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "source": "ESPN scoreboard, rosters, and gamelogs",
+        "matchupModel": {"version": 1, "weights": "scripts/matchup_engine.py", "omitted": OMITTED},
+        "markets": [{"id": market["id"], "label": market["label"], "unit": market["unit"]} for market in MARKETS],
+        "players": drafted,
     }
-    from attach_lines import attach
-
     attach(payload)
     for player in payload["players"]:
         player["markets"] = {
             market_id: market
             for market_id, market in player["markets"].items()
-            if market.pop("qualified") or market.get("sportsbook")
+            if market.pop("qualified", True) or market.get("sportsbook")
         }
     payload["players"] = [player for player in payload["players"] if player["markets"]]
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(payload, separators=(",", ":")))
-    kept = payload["players"]
-    counts = {market["id"]: sum(1 for player in kept if market["id"] in player["markets"]) for market in MARKETS}
-    print(f"week {current_week} players {len(kept)} teams {len({p['team'] for p in kept})} counts {counts}")
+    counts = {
+        market["id"]: sum(1 for player in payload["players"] if market["id"] in player["markets"])
+        for market in MARKETS
+    }
+    print(f"players {len(payload['players'])} counts {counts}")
     print(f"wrote {OUT}")
-    from build_slate import main as build_slate
 
-    build_slate()
+    # Keep team profiles for slate builder.
+    (RAW / "team_profiles.json").write_text(json.dumps(team_profiles))
+    (RAW / "slate_events.json").write_text(json.dumps(events))
 
 
 if __name__ == "__main__":
